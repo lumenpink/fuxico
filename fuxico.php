@@ -9,8 +9,8 @@ declare(strict_types=1);
  * │  100% compatible with 0x0.st and rustypaste protocols      │
  * └─────────────────────────────────────────────────────────────┘
  *
- * Version: 0.3.0-dev.137+20261121.bf1f1a6+53d61e3
- * Built:   2026-12-12 19:18:01 UTC
+ * Version: 0.3.0-dev.137+20261121.bf1f1a6+7a67f03
+ * Built:   2026-12-12 19:47:31 UTC
  * License: GPL-3.0-or-later
  * Source:  https://codeberg.org/lumenpink/fuxico
  *
@@ -53,8 +53,8 @@ namespace {
 
     if (!defined('FUXICO_COMPILED')) {
         define('FUXICO_COMPILED', true);
-        define('FUXICO_VERSION', '0.3.0-dev.137+20261121.bf1f1a6+53d61e3');
-        define('FUXICO_BUILD_DATE', '2026-12-12 19:18:01 UTC');
+        define('FUXICO_VERSION', '0.3.0-dev.137+20261121.bf1f1a6+7a67f03');
+        define('FUXICO_BUILD_DATE', '2026-12-12 19:47:31 UTC');
     }
 }
 
@@ -11774,7 +11774,29 @@ class App
                     return;
                 }
 
-                $expiresAt = $this->parseExpiration(isset($body['ttl']) ? (string) $body['ttl'] : null);
+                // Prevalece a expiração mais cedo entre o ttl local e o
+                // expires_at do Mocambo, autoridade do prazo.
+                // Ver docs/specs/65-expiracao-revogacao-mocambo.md.
+                $mocamboExpiresAt = isset($body['expires_at']) && is_numeric($body['expires_at'])
+                    ? (int) $body['expires_at']
+                    : null;
+                if ($mocamboExpiresAt !== null && $mocamboExpiresAt <= time()) {
+                    http_response_code(422);
+                    header('Content-Type: application/json; charset=UTF-8');
+                    echo json_encode([
+                        'error' => 'Unprocessable Entity',
+                        'message' => 'expires_at do Mocambo já vencido.',
+                    ]);
+
+                    return;
+                }
+
+                $ttlExpiresAt = $this->parseExpiration(isset($body['ttl']) ? (string) $body['ttl'] : null);
+                $expiresAt = match (true) {
+                    $ttlExpiresAt === null => $mocamboExpiresAt,
+                    $mocamboExpiresAt === null => $ttlExpiresAt,
+                    default => min($ttlExpiresAt, $mocamboExpiresAt),
+                };
                 $xToken = bin2hex(random_bytes(16));
 
                 $this->db->createItem([
@@ -11791,6 +11813,7 @@ class App
                     'mocambo_meta' => json_encode([
                         'mocambo_token' => $mocamboToken,
                         'stream_url' => $streamUrl,
+                        'mocambo_expires_at' => $mocamboExpiresAt,
                     ]),
                     'data' => ! empty($body['files']) ? json_encode(['files' => $body['files']]) : null,
                 ]);
