@@ -4,7 +4,7 @@
 - Relacionado: [lumen/mocambo#57](https://gambi.2lp.in/lumen/mocambo/issues/57)
   (lado Mocambo), [lumen/fuxico#64](https://gambi.2lp.in/lumen/fuxico/issues/64)
   (token de validação e stream)
-- Status: implementando
+- Status: implementado
 - Data: 2026-12-12
 - Autoria: Lumen Pink & Blau
 
