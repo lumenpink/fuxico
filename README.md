@@ -231,6 +231,8 @@ Set any of the following environment variables (or export them in your web serve
 | `FUXICO_SECRET_SLUG_LENGTH` | `16` | Length of secret slugs. |
 | `FUXICO_BASE_URL` | *(auto)* | Override base URL (e.g. `https://fux.example.com`). |
 | `FUXICO_LANG` | `en` *(or auto)*| Force default UI language (`pt` or `en`). |
+| `FUXICO_MOCAMBO_SECRET` | *(empty)* | Shared validation token for the Mocambo integration (`X-Mocambo-Validation-Token` header on `/api/mocambo/share`). Empty disables the integration (fail-closed). See `docs/specs/64-token-validacao-mocambo.md`. |
+| `FUXICO_MOCAMBO_STREAM_BASE_URL` | *(empty)* | Expected base URL of the Mocambo internal stream (e.g. `http://mocambo:8080`). Share `stream_url`s outside this base are refused. |
 
 ---
 
