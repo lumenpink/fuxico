@@ -41,6 +41,10 @@ class Config
 
     public int $resenhaTimeout;
 
+    public string $mocamboSecret;
+
+    public string $mocamboStreamBaseUrl;
+
     public function __construct(?string $baseDir = null)
     {
         $base = $baseDir ?? dirname(__DIR__);
@@ -69,6 +73,12 @@ class Config
         $this->joajuUrl = (string) (getenv('FUXICO_JOAJU_URL') ?: 'http://joaju:3000');
         $this->resenhaUrl = (string) (getenv('RESENHA_API_URL') ?: '');
         $this->resenhaTimeout = (int) (getenv('RESENHA_TIMEOUT') ?: 15);
+
+        // Integração Mocambo: segredo compartilhado de validação e base
+        // esperada do stream interno. Vazios = integração fechada
+        // (fail-closed), ver docs/specs/64-token-validacao-mocambo.md.
+        $this->mocamboSecret = (string) (getenv('FUXICO_MOCAMBO_SECRET') ?: '');
+        $this->mocamboStreamBaseUrl = rtrim((string) (getenv('FUXICO_MOCAMBO_STREAM_BASE_URL') ?: ''), '/');
     }
 
     public function isAuthorized(?string $token): bool

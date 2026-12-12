@@ -57,6 +57,8 @@ beforeEach(function () use ($testEnv) {
     $testEnv->config->publicMode = true;
     $testEnv->config->baseUrl = 'https://2lp.in';
     $testEnv->config->authTokens = ['mestre-secret-token'];
+    $testEnv->config->mocamboSecret = 'segredo-validacao-teste';
+    $testEnv->config->mocamboStreamBaseUrl = 'http://100.64.0.2:8080';
 
     $testEnv->db = new Database($testEnv->dbPath);
     $testEnv->storage = new Storage($testEnv->tempDir, $testEnv->filesDir);
@@ -179,7 +181,7 @@ test('browser request to file renders pre-download page while curl receives raw 
 test('api mocambo creates share with source mocambo and supports deletion', function () use ($testEnv) {
     $_SERVER['REQUEST_METHOD'] = 'POST';
     $_SERVER['REQUEST_URI'] = '/api/mocambo/share';
-    $_SERVER['HTTP_AUTHORIZATION'] = 'Bearer mestre-secret-token';
+    $_SERVER['HTTP_X_MOCAMBO_VALIDATION_TOKEN'] = 'segredo-validacao-teste';
     $_SERVER['CONTENT_TYPE'] = 'application/json';
 
     $payload = [
@@ -213,7 +215,7 @@ test('api mocambo creates share with source mocambo and supports deletion', func
     // Test Deletion via API
     $_SERVER['REQUEST_METHOD'] = 'DELETE';
     $_SERVER['REQUEST_URI'] = "/api/mocambo/share/{$slug}";
-    $_SERVER['HTTP_AUTHORIZATION'] = 'Bearer mestre-secret-token';
+    $_SERVER['HTTP_X_MOCAMBO_VALIDATION_TOKEN'] = 'segredo-validacao-teste';
 
     ob_start();
     $testEnv->app()->handleRequest();

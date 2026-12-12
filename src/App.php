@@ -1305,7 +1305,6 @@ class App
      */
     private function streamRawFileItem(array $item, string $slug, array $parts = []): void
     {
-        $this->db->incrementViews($slug);
         $mime = $item['mime_type'] ?: 'application/octet-stream';
         $inline = str_starts_with($mime, 'image/') ||
                   str_starts_with($mime, 'video/') ||
@@ -1318,38 +1317,135 @@ class App
         $viewsAfter = (int) $item['views'] + 1;
         $shouldBurn = (bool) $item['is_oneshot'] || ($maxDownloads !== null && $viewsAfter >= $maxDownloads);
 
+        // Stream reverso do Mocambo se source === 'mocambo'
+        if (($item['source'] ?? 'native') === 'mocambo') {
+            $meta = ! empty($item['mocambo_meta']) ? json_decode((string) $item['mocambo_meta'], true) : [];
+            $streamUrl = is_array($meta) ? ($meta['stream_url'] ?? null) : null;
+            $mocamboToken = is_array($meta) ? ($meta['mocambo_token'] ?? null) : null;
+
+            // URL gravada fora da base esperada nunca é buscada: item
+            // legado ou adulterado não transforma a borda em proxy.
+            if (! is_string($streamUrl) || ! $this->isValidMocamboStreamUrl($streamUrl, is_string($mocamboToken) ? $mocamboToken : null)) {
+                $this->db->deleteBySlug($slug);
+                http_response_code(410);
+                header('Content-Type: text/plain; charset=UTF-8');
+                echo "410 Gone: compartilhamento do Mocambo indisponível.\n";
+
+                return;
+            }
+
+            $context = stream_context_create([
+                'http' => [
+                    'method' => 'GET',
+                    'follow_location' => 0,
+                    'ignore_errors' => true,
+                    'timeout' => 60,
+                ],
+            ]);
+            $fp = @fopen($streamUrl, 'rb', false, $context);
+            $status = 0;
+            foreach ($http_response_header ?? [] as $headerLine) {
+                if (preg_match('#^HTTP/\S+ (\d{3})#', $headerLine, $m)) {
+                    $status = (int) $m[1];
+                }
+            }
+
+            if ($fp === false || $status === 0) {
+                http_response_code(502);
+                header('Content-Type: text/plain; charset=UTF-8');
+                echo "502 Bad Gateway: Mocambo inacessível.\n";
+
+                return;
+            }
+
+            // Share revogado/expirado no Mocambo prevalece: o item sai
+            // da borda e o corpo de erro nunca é entregue como arquivo.
+            if ($status === 404 || $status === 410) {
+                fclose($fp);
+                $this->db->deleteBySlug($slug);
+                http_response_code(410);
+                header('Content-Type: text/plain; charset=UTF-8');
+                echo "410 Gone: compartilhamento revogado ou expirado no Mocambo.\n";
+
+                return;
+            }
+
+            if ($status !== 200) {
+                fclose($fp);
+                http_response_code(502);
+                header('Content-Type: text/plain; charset=UTF-8');
+                echo "502 Bad Gateway: Mocambo respondeu {$status}.\n";
+
+                return;
+            }
+
+            $this->db->incrementViews($slug);
+            if ($shouldBurn) {
+                $this->db->deleteBySlug($slug);
+            }
+            header('Content-Type: '.$mime);
+            if (! empty($item['size'])) {
+                header('Content-Length: '.(string) $item['size']);
+            }
+            header('Content-Disposition: '.($inline ? 'inline' : 'attachment').'; filename="'.$displayName.'"');
+            fpassthru($fp);
+            fclose($fp);
+
+            return;
+        }
+
+        $this->db->incrementViews($slug);
         if ($shouldBurn) {
             $this->db->deleteBySlug($slug);
         }
 
-        // Stream reverso do Mocambo se source === 'mocambo'
-        if (($item['source'] ?? 'native') === 'mocambo') {
-            $meta = ! empty($item['mocambo_meta']) ? json_decode((string) $item['mocambo_meta'], true) : [];
-            $streamUrl = $meta['stream_url'] ?? null;
-            if ($streamUrl) {
-                header('Content-Type: '.$mime);
-                if (! empty($item['size'])) {
-                    header('Content-Length: '.(string) $item['size']);
-                }
-                header('Content-Disposition: '.($inline ? 'inline' : 'attachment').'; filename="'.$displayName.'"');
-                $fp = @fopen($streamUrl, 'rb');
-                if ($fp) {
-                    fpassthru($fp);
-                    fclose($fp);
-                } else {
-                    $ch = curl_init($streamUrl);
-                    curl_setopt($ch, CURLOPT_RETURNTRANSFER, false);
-                    curl_setopt($ch, CURLOPT_FOLLOWLOCATION, true);
-                    curl_exec($ch);
-                    curl_close($ch);
-                }
-
-                return;
-            }
-        }
-
         $storageFile = ! empty($item['file_path']) ? (string) $item['file_path'] : $slug;
         $this->storage->streamFile($storageFile, $mime, $displayName, $inline, $shouldBurn);
+    }
+
+    /**
+     * Estado da autenticação da integração Mocambo: 0 = válido,
+     * 401 = token ausente/errado, 503 = segredo não configurado
+     * (integração fechada, fail-closed).
+     */
+    private function mocamboValidationStatus(): int
+    {
+        $secret = $this->config->mocamboSecret;
+        if ($secret === '') {
+            return 503;
+        }
+
+        $provided = $_SERVER['HTTP_X_MOCAMBO_VALIDATION_TOKEN'] ?? null;
+        if (! is_string($provided) || $provided === '' || ! hash_equals($secret, $provided)) {
+            return 401;
+        }
+
+        return 0;
+    }
+
+    /**
+     * A stream_url só é aceita se for exatamente o stream interno do
+     * token informado, na base configurada em
+     * FUXICO_MOCAMBO_STREAM_BASE_URL. Igualdade exata recusa host
+     * arbitrário, caminho arbitrário, userinfo, query e fragmento.
+     */
+    private function isValidMocamboStreamUrl(?string $streamUrl, ?string $mocamboToken): bool
+    {
+        $base = rtrim($this->config->mocamboStreamBaseUrl, '/');
+        if ($base === '' || $streamUrl === null || $mocamboToken === null) {
+            return false;
+        }
+
+        if (! preg_match('/^moca_tok_[A-Za-z0-9_-]{6,128}$/', $mocamboToken)) {
+            return false;
+        }
+
+        $parts = parse_url($base);
+        if ($parts === false || ! in_array($parts['scheme'] ?? '', ['http', 'https'], true) || empty($parts['host'])) {
+            return false;
+        }
+
+        return hash_equals($base.'/api/internal/stream/'.$mocamboToken, $streamUrl);
     }
 
     /**
@@ -1412,13 +1508,19 @@ class App
         $isAuthorized = $auth !== null;
 
         // Endpoints de Integração com Mocambo: /api/mocambo/share e /api/mocambo/share/{slug}
+        // Autenticação é o token de validação do Mocambo (cabeçalho
+        // X-Mocambo-Validation-Token), não credencial de usuária do
+        // Fuxico. Ver docs/specs/64-token-validacao-mocambo.md.
         if (str_starts_with($endpoint, 'mocambo/')) {
-            if (! $isAuthorized) {
-                http_response_code(401);
+            $validationStatus = $this->mocamboValidationStatus();
+            if ($validationStatus !== 0) {
+                http_response_code($validationStatus);
                 header('Content-Type: application/json; charset=UTF-8');
                 echo json_encode([
-                    'error' => 'Unauthorized',
-                    'message' => 'Ficha ou token de acesso inválido ou ausente. Esta rota requer autenticação.',
+                    'error' => $validationStatus === 503 ? 'Service Unavailable' : 'Unauthorized',
+                    'message' => $validationStatus === 503
+                        ? 'Integração com o Mocambo não configurada (FUXICO_MOCAMBO_SECRET ausente).'
+                        : 'Token de validação do Mocambo ausente ou inválido.',
                 ]);
 
                 return;
@@ -1427,12 +1529,70 @@ class App
             if ($endpoint === 'mocambo/share' && $method === 'POST') {
                 $rawInput = $this->getRawInput();
                 $body = json_decode($rawInput, true) ?? [];
+                $isFolder = ($body['type'] ?? '') === 'folder';
+                $mocamboToken = isset($body['mocambo_token']) && is_string($body['mocambo_token']) ? $body['mocambo_token'] : null;
+                $streamUrl = isset($body['mocambo_stream_url']) && is_string($body['mocambo_stream_url']) ? $body['mocambo_stream_url'] : null;
+
+                if (! $isFolder && ($mocamboToken === null || $streamUrl === null)) {
+                    http_response_code(422);
+                    header('Content-Type: application/json; charset=UTF-8');
+                    echo json_encode([
+                        'error' => 'Unprocessable Entity',
+                        'message' => 'Share de arquivo exige mocambo_token e mocambo_stream_url.',
+                    ]);
+
+                    return;
+                }
+
+                if ($streamUrl !== null) {
+                    if ($this->config->mocamboStreamBaseUrl === '') {
+                        http_response_code(503);
+                        header('Content-Type: application/json; charset=UTF-8');
+                        echo json_encode([
+                            'error' => 'Service Unavailable',
+                            'message' => 'Base do stream do Mocambo não configurada (FUXICO_MOCAMBO_STREAM_BASE_URL ausente).',
+                        ]);
+
+                        return;
+                    }
+
+                    if (! $this->isValidMocamboStreamUrl($streamUrl, $mocamboToken)) {
+                        http_response_code(422);
+                        header('Content-Type: application/json; charset=UTF-8');
+                        echo json_encode([
+                            'error' => 'Unprocessable Entity',
+                            'message' => 'mocambo_stream_url fora da base esperada do Mocambo ou divergente do mocambo_token.',
+                        ]);
+
+                        return;
+                    }
+                }
 
                 $slug = ! empty($body['slug']) ? (string) $body['slug'] : $this->generateSlug();
+                if (! preg_match('/^[A-Za-z0-9_-]+$/', $slug)) {
+                    http_response_code(422);
+                    header('Content-Type: application/json; charset=UTF-8');
+                    echo json_encode([
+                        'error' => 'Unprocessable Entity',
+                        'message' => 'slug inválido.',
+                    ]);
+
+                    return;
+                }
+
+                if ($this->db->isSlugTaken($slug)) {
+                    http_response_code(409);
+                    header('Content-Type: application/json; charset=UTF-8');
+                    echo json_encode([
+                        'error' => 'Conflict',
+                        'message' => 'slug já ocupado.',
+                    ]);
+
+                    return;
+                }
+
                 $expiresAt = $this->parseExpiration(isset($body['ttl']) ? (string) $body['ttl'] : null);
                 $xToken = bin2hex(random_bytes(16));
-
-                $isFolder = ($body['type'] ?? '') === 'folder';
 
                 $this->db->createItem([
                     'slug' => $slug,
@@ -1440,14 +1600,14 @@ class App
                     'mime_type' => (string) ($body['mime_type'] ?? ($isFolder ? 'application/x-directory' : 'application/octet-stream')),
                     'size_bytes' => (int) ($body['file_size'] ?? $body['size'] ?? 0),
                     'x_token' => $xToken,
-                    'user_id' => $auth['user_id'] ?? $auth['username'] ?? 'admin',
+                    'user_id' => 'mocambo',
                     'created_at' => time(),
                     'expires_at' => $expiresAt,
                     'type' => $isFolder ? 'folder' : 'file',
                     'source' => 'mocambo',
                     'mocambo_meta' => json_encode([
-                        'mocambo_token' => $body['mocambo_token'] ?? null,
-                        'stream_url' => $body['mocambo_stream_url'] ?? null,
+                        'mocambo_token' => $mocamboToken,
+                        'stream_url' => $streamUrl,
                     ]),
                     'data' => ! empty($body['files']) ? json_encode(['files' => $body['files']]) : null,
                 ]);
@@ -1465,6 +1625,19 @@ class App
 
             if (preg_match('#^mocambo/share/([^/]+)$#', $endpoint, $m) && $method === 'DELETE') {
                 $targetSlug = $m[1];
+                $existing = $this->db->findBySlug($targetSlug);
+
+                if ($existing === null || ($existing['source'] ?? 'native') !== 'mocambo') {
+                    http_response_code(404);
+                    header('Content-Type: application/json; charset=UTF-8');
+                    echo json_encode([
+                        'success' => false,
+                        'slug' => $targetSlug,
+                    ]);
+
+                    return;
+                }
+
                 $deleted = $this->db->deleteBySlug($targetSlug);
 
                 http_response_code(200);
