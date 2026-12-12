@@ -5,7 +5,7 @@
   (validação de URL, sem redirect, 410 em upstream morto),
   [lumen/fuxico#65](https://gambi.2lp.in/lumen/fuxico/issues/65)
   (expiração/revogação)
-- Status: em implementação
+- Status: implementado
 - Data: 2026-12-12
 - Autoria: Lumen Pink & Blau
 
