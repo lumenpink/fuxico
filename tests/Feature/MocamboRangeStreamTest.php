@@ -97,16 +97,9 @@ $rangeEnv = new class
 
     private function waitPort(int $port): void
     {
-        for ($i = 0; $i < 50; $i++) {
-            $sock = @fsockopen('127.0.0.1', $port, $errno, $errstr, 0.2);
-            if ($sock !== false) {
-                fclose($sock);
-
-                return;
-            }
-            usleep(100_000);
-        }
-        throw new RuntimeException("servidor nao subiu na porta {$port}");
+        // Mesmo padrão do MocamboExpirationTest: espera curta fixa,
+        // sem sondar a porta (sonda gera warning no Pest).
+        usleep(400_000);
     }
 
     /**
