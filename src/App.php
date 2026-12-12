@@ -1282,6 +1282,16 @@ class App
             $isBrowserHtml = str_contains($accept, 'text/html') && ! $isTerminal;
 
             if ($isBrowserHtml && ! $isRaw) {
+                // Planilha compartilhada: render na borda e download,
+                // como Markdown (spec 67). Sem render disponível,
+                // degrada para o pré-download. Ver a página não conta
+                // view nem queima oneshot: quem conta é o download.
+                if (SpreadsheetRenderer::isSpreadsheet($item)) {
+                    $rendered = $this->renderSpreadsheetPage($item, $slug);
+                    if ($rendered) {
+                        return;
+                    }
+                }
                 $i18n = (new I18n)->getAll();
                 header('Content-Type: text/html; charset=UTF-8');
                 echo Views::renderPreDownload($item, $i18n);
@@ -1297,6 +1307,96 @@ class App
         http_response_code(405);
         header('Content-Type: text/plain');
         echo "Method Not Allowed\n";
+    }
+
+    /**
+     * Página de planilha renderizada (spec 67). Devolve true se a
+     * resposta foi entregue (página ou 410 de share revogado);
+     * false para degradar ao pré-download.
+     *
+     * @param  array<string, mixed>  $item
+     */
+    private function renderSpreadsheetPage(array $item, string $slug): bool
+    {
+        $size = (int) ($item['size_bytes'] ?? $item['size'] ?? 0);
+        if ($size > SpreadsheetRenderer::MAX_RENDER_BYTES) {
+            return false;
+        }
+
+        if (($item['source'] ?? 'native') === 'mocambo') {
+            $meta = ! empty($item['mocambo_meta']) ? json_decode((string) $item['mocambo_meta'], true) : [];
+            $streamUrl = is_array($meta) ? ($meta['stream_url'] ?? null) : null;
+            $mocamboToken = is_array($meta) ? ($meta['mocambo_token'] ?? null) : null;
+
+            // Mesmas proteções do stream reverso (#64): URL fora da
+            // base esperada nunca é buscada, redirect nunca é seguido.
+            if (! is_string($streamUrl) || ! $this->isValidMocamboStreamUrl($streamUrl, is_string($mocamboToken) ? $mocamboToken : null)) {
+                $this->db->deleteBySlug($slug);
+                http_response_code(410);
+                header('Content-Type: text/plain; charset=UTF-8');
+                echo "410 Gone: compartilhamento do Mocambo indisponível.\n";
+
+                return true;
+            }
+
+            $context = stream_context_create(['http' => [
+                'method' => 'GET',
+                'follow_location' => 0,
+                'ignore_errors' => true,
+                'timeout' => 30,
+            ]]);
+            $fp = @fopen($streamUrl, 'rb', false, $context);
+            $status = 0;
+            foreach ($http_response_header ?? [] as $headerLine) {
+                if (preg_match('#^HTTP/\S+ (\d{3})#', $headerLine, $m)) {
+                    $status = (int) $m[1];
+                }
+            }
+            if ($fp === false || $status === 0) {
+                return false;
+            }
+            if ($status === 404 || $status === 410) {
+                fclose($fp);
+                $this->db->deleteBySlug($slug);
+                http_response_code(410);
+                header('Content-Type: text/plain; charset=UTF-8');
+                echo "410 Gone: compartilhamento revogado ou expirado no Mocambo.\n";
+
+                return true;
+            }
+            if ($status !== 200) {
+                fclose($fp);
+
+                return false;
+            }
+            // Lê no máximo o teto + 1 para detectar excesso sem
+            // carregar arquivo gigante na memória da borda.
+            $bytes = stream_get_contents($fp, SpreadsheetRenderer::MAX_RENDER_BYTES + 1);
+            fclose($fp);
+            if (! is_string($bytes) || strlen($bytes) > SpreadsheetRenderer::MAX_RENDER_BYTES) {
+                return false;
+            }
+        } else {
+            $storageFile = ! empty($item['file_path']) ? (string) $item['file_path'] : $slug;
+            $path = $this->storage->getFilePath($storageFile);
+            if (! is_file($path) || (int) filesize($path) > SpreadsheetRenderer::MAX_RENDER_BYTES) {
+                return false;
+            }
+            $bytes = file_get_contents($path);
+            if (! is_string($bytes)) {
+                return false;
+            }
+        }
+
+        $fragment = SpreadsheetRenderer::renderFragment($bytes);
+        if ($fragment === null) {
+            return false;
+        }
+
+        header('Content-Type: text/html; charset=UTF-8');
+        echo SpreadsheetRenderer::renderPage($item, $fragment);
+
+        return true;
     }
 
     /**

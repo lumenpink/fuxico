@@ -60,6 +60,7 @@ $compileFiles = [
     'Database.php',
     'I18n.php',
     'MarkdownRenderer.php',
+    'SpreadsheetRenderer.php',
     'GistRenderer.php',
     'GitBackend.php',
     'RepoRenderer.php',

@@ -17,6 +17,7 @@ services:
       - FUXICO_MOCAMBO_SECRET=${FUXICO_MOCAMBO_SECRET:-}
       - FUXICO_MOCAMBO_STREAM_BASE_URL=${FUXICO_MOCAMBO_STREAM_BASE_URL:-}
       - FUXICO_DATA_DIR=/data
+      - FUXICO_PLANILHA_BIN=${FUXICO_PLANILHA_BIN:-joaju-planilhas}
     volumes:
       - ./data:/data
     healthcheck:
