@@ -4,7 +4,7 @@
 - Relacionado: [lumen/mocambo#55](https://gambi.2lp.in/lumen/mocambo/issues/55)
   (emissão do token no Mocambo), spec 48 (previa o PSK
   `FUXICO_MOCAMBO_SECRET`, nunca implementado)
-- Status: implementando
+- Status: implementado
 - Data: 2026-12-12
 - Autoria: Lumen Pink & Blau
 
