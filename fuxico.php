@@ -9,8 +9,8 @@ declare(strict_types=1);
  * │  100% compatible with 0x0.st and rustypaste protocols      │
  * └─────────────────────────────────────────────────────────────┘
  *
- * Version: 0.3.0-dev.137+20261121.bf1f1a6+7a67f03
- * Built:   2026-12-12 19:47:31 UTC
+ * Version: 0.3.0-dev.137+20261121.bf1f1a6+31d1a55
+ * Built:   2026-12-12 21:29:36 UTC
  * License: GPL-3.0-or-later
  * Source:  https://codeberg.org/lumenpink/fuxico
  *
@@ -53,8 +53,8 @@ namespace {
 
     if (!defined('FUXICO_COMPILED')) {
         define('FUXICO_COMPILED', true);
-        define('FUXICO_VERSION', '0.3.0-dev.137+20261121.bf1f1a6+7a67f03');
-        define('FUXICO_BUILD_DATE', '2026-12-12 19:47:31 UTC');
+        define('FUXICO_VERSION', '0.3.0-dev.137+20261121.bf1f1a6+31d1a55');
+        define('FUXICO_BUILD_DATE', '2026-12-12 21:29:36 UTC');
     }
 }
 
@@ -11517,19 +11517,54 @@ class App
                 return;
             }
 
-            $context = stream_context_create([
-                'http' => [
-                    'method' => 'GET',
-                    'follow_location' => 0,
-                    'ignore_errors' => true,
-                    'timeout' => 60,
-                ],
-            ]);
+            // Range do cliente: só faixa única com sintaxe validada é
+            // repassada ao upstream, reconstruída — nada cru do cliente
+            // entra no header. Sintaxe quebrada vira 416 mais abaixo,
+            // depois das proteções do #64 (upstream morto continua 410).
+            $clientRange = isset($_SERVER['HTTP_RANGE']) && is_string($_SERVER['HTTP_RANGE'])
+                ? trim($_SERVER['HTTP_RANGE'])
+                : null;
+            if ($clientRange === '') {
+                $clientRange = null;
+            }
+            $rangeValid = false;
+            $rangeStart = null;
+            $rangeEnd = null;
+            $rangeSuffix = null;
+            $forwardRange = null;
+            if ($clientRange !== null
+                && preg_match('/^bytes=(\d*)-(\d*)$/', $clientRange, $rm)
+                && ! ($rm[1] === '' && $rm[2] === '')) {
+                $rangeValid = true;
+                $forwardRange = 'bytes='.$rm[1].'-'.$rm[2];
+                if ($rm[1] === '') {
+                    $rangeSuffix = (int) $rm[2];
+                } else {
+                    $rangeStart = (int) $rm[1];
+                    $rangeEnd = $rm[2] === '' ? null : (int) $rm[2];
+                }
+            }
+
+            $httpOptions = [
+                'method' => 'GET',
+                'follow_location' => 0,
+                'ignore_errors' => true,
+                'timeout' => 60,
+            ];
+            if ($forwardRange !== null) {
+                $httpOptions['header'] = 'Range: '.$forwardRange."\r\n";
+            }
+            $context = stream_context_create(['http' => $httpOptions]);
             $fp = @fopen($streamUrl, 'rb', false, $context);
             $status = 0;
+            $upstreamHeaders = [];
             foreach ($http_response_header ?? [] as $headerLine) {
                 if (preg_match('#^HTTP/\S+ (\d{3})#', $headerLine, $m)) {
                     $status = (int) $m[1];
+                    $upstreamHeaders = [];
+                } elseif (str_contains($headerLine, ':')) {
+                    [$hName, $hValue] = explode(':', $headerLine, 2);
+                    $upstreamHeaders[strtolower(trim($hName))] = trim($hValue);
                 }
             }
 
@@ -11553,7 +11588,31 @@ class App
                 return;
             }
 
-            if ($status !== 200) {
+            $upstreamLength = isset($upstreamHeaders['content-length'])
+                && ctype_digit($upstreamHeaders['content-length'])
+                ? (int) $upstreamHeaders['content-length']
+                : null;
+            $itemSize = ! empty($item['size']) ? (int) $item['size'] : null;
+            $disposition = 'Content-Disposition: '.($inline ? 'inline' : 'attachment').'; filename="'.$displayName.'"';
+
+            // Upstream que honra Range: 416 dele é repassado como 416,
+            // sem apagar o item e sem contar view.
+            if ($status === 416) {
+                fclose($fp);
+                $contentRange = $upstreamHeaders['content-range'] ?? '';
+                if (! preg_match('#^bytes \*/(\d+|\*)$#', $contentRange)) {
+                    $contentRange = 'bytes */'.($itemSize !== null ? (string) $itemSize : '*');
+                }
+                http_response_code(416);
+                header('Content-Range: '.$contentRange);
+                header('Accept-Ranges: bytes');
+                header('Content-Type: text/plain; charset=UTF-8');
+                echo "416 Range Not Satisfiable\n";
+
+                return;
+            }
+
+            if ($status !== 200 && $status !== 206) {
                 fclose($fp);
                 http_response_code(502);
                 header('Content-Type: text/plain; charset=UTF-8');
@@ -11562,15 +11621,123 @@ class App
                 return;
             }
 
+            // Upstream 206: repasse fiel da faixa que ele fatiou.
+            if ($status === 206) {
+                $contentRange = $upstreamHeaders['content-range'] ?? '';
+                if (! preg_match('#^bytes (\d+)-(\d+)/(\d+|\*)$#', $contentRange, $cm)) {
+                    fclose($fp);
+                    http_response_code(502);
+                    header('Content-Type: text/plain; charset=UTF-8');
+                    echo "502 Bad Gateway: Mocambo respondeu 206 sem Content-Range válido.\n";
+
+                    return;
+                }
+                if ((int) $cm[1] === 0) {
+                    $this->db->incrementViews($slug);
+                    if ($shouldBurn) {
+                        $this->db->deleteBySlug($slug);
+                    }
+                }
+                http_response_code(206);
+                header('Content-Type: '.$mime);
+                header('Content-Range: '.$contentRange);
+                header('Content-Length: '.(string) ($upstreamLength ?? ((int) $cm[2] - (int) $cm[1] + 1)));
+                header('Accept-Ranges: bytes');
+                header($disposition);
+                fpassthru($fp);
+                fclose($fp);
+
+                return;
+            }
+
+            // Upstream 200: o Mocambo atual ignora Range e manda o
+            // corpo inteiro; com range válido a borda fatia o stream.
+            $total = $upstreamLength ?? $itemSize;
+            if ($clientRange !== null && $rangeValid && $total !== null && $total > 0) {
+                if ($rangeSuffix !== null) {
+                    $start = $total - $rangeSuffix;
+                    $end = $total - 1;
+                    $satisfiable = $rangeSuffix > 0;
+                    if ($start < 0) {
+                        $start = 0;
+                    }
+                } else {
+                    $start = $rangeStart ?? 0;
+                    $end = min($rangeEnd ?? $total - 1, $total - 1);
+                    $satisfiable = $start < $total && $start <= $end;
+                }
+
+                if (! $satisfiable) {
+                    fclose($fp);
+                    http_response_code(416);
+                    header('Content-Range: bytes */'.$total);
+                    header('Accept-Ranges: bytes');
+                    header('Content-Type: text/plain; charset=UTF-8');
+                    echo "416 Range Not Satisfiable\n";
+
+                    return;
+                }
+
+                if ($start === 0) {
+                    $this->db->incrementViews($slug);
+                    if ($shouldBurn) {
+                        $this->db->deleteBySlug($slug);
+                    }
+                }
+                $length = $end - $start + 1;
+                http_response_code(206);
+                header('Content-Type: '.$mime);
+                header("Content-Range: bytes {$start}-{$end}/{$total}");
+                header('Content-Length: '.(string) $length);
+                header('Accept-Ranges: bytes');
+                header($disposition);
+
+                $skip = $start;
+                while ($skip > 0 && ! feof($fp)) {
+                    $chunk = fread($fp, min(65536, $skip));
+                    if ($chunk === false || $chunk === '') {
+                        break;
+                    }
+                    $skip -= strlen($chunk);
+                }
+                $remaining = $length;
+                while ($remaining > 0 && ! feof($fp) && connection_status() === CONNECTION_NORMAL) {
+                    $chunk = fread($fp, min(65536, $remaining));
+                    if ($chunk === false || $chunk === '') {
+                        break;
+                    }
+                    echo $chunk;
+                    flush();
+                    $remaining -= strlen($chunk);
+                }
+                fclose($fp);
+
+                return;
+            }
+
+            if ($clientRange !== null && ! $rangeValid) {
+                fclose($fp);
+                http_response_code(416);
+                header('Content-Range: bytes */'.($total !== null ? (string) $total : '*'));
+                header('Accept-Ranges: bytes');
+                header('Content-Type: text/plain; charset=UTF-8');
+                echo "416 Range Not Satisfiable\n";
+
+                return;
+            }
+
+            // Sem Range (ou total desconhecido, limitação declarada na
+            // spec 66): corpo inteiro, como antes.
             $this->db->incrementViews($slug);
             if ($shouldBurn) {
                 $this->db->deleteBySlug($slug);
             }
             header('Content-Type: '.$mime);
-            if (! empty($item['size'])) {
-                header('Content-Length: '.(string) $item['size']);
+            if ($total !== null) {
+                header('Content-Length: '.(string) $total);
             }
-            header('Content-Disposition: '.($inline ? 'inline' : 'attachment').'; filename="'.$displayName.'"');
+            header('Accept-Ranges: bytes');
+            header($disposition);
             fpassthru($fp);
             fclose($fp);
 
