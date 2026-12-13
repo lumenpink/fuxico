@@ -210,6 +210,16 @@ jobs:
           cd cli
           cargo check
 
+      - name: "Cargo Clippy CLI (zero warnings)"
+        run: |
+          cd cli
+          cargo clippy --all-targets -- -D warnings
+
+      - name: "Cargo Test CLI"
+        run: |
+          cd cli
+          cargo test
+
   # ─────────────────────────────────────────────────────────────────────────────
   # JOB 4 — SonarQube / SonarCloud Analysis
   # ─────────────────────────────────────────────────────────────────────────────
@@ -296,6 +306,99 @@ jobs:
           GAMBI_2LP_IN_TOKEN: ${{ secrets.REGISTRY_TOKEN || secrets.GAMBI_2LP_IN_TOKEN || secrets.FORGEJO_TOKEN || secrets.GIT_2LP_TOKEN }}
         run: |
           cccp package upload site
+
+  # ─────────────────────────────────────────────────────────────────────────────
+  # JOB 5b — Banca Distribution (#49): binários puros da CLI + manifesto
+  # de canal v1 para o updater XDG (banca.2lp.in/downloads/fuxico/).
+  # A Banca expõe os pacotes e aplica a retenção 5 stable / 10 nightly
+  # (lado dela, mecanismo genérico de banca#73). Sem Codeberg Releases.
+  # ─────────────────────────────────────────────────────────────────────────────
+  deploy-banca:
+    name: "Banca — Build & Publish Fux CLI Multiarch"
+    runs-on: ubuntu-latest
+    needs: [test, rust-cli-check]
+    if: (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')) && github.event_name == 'push'
+    container:
+      image: gambi.2lp.in/lumen/gost-ci-cross:latest
+    env:
+      GIT_2LP_TOKEN: ${{ secrets.GIT_2LP_TOKEN }}
+    steps:
+      - name: "Checkout repository"
+        uses: https://github.com/actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: "Determine Version & Channel"
+        id: meta
+        run: |
+          RAW_VER=$(head -n 1 VERSION | tr -d ' \r\n')
+          COMMIT_HASH=$(git rev-parse --short HEAD)
+          DATE_TAG=$(date -u +%Y%m%d)
+
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            echo "version=${GITHUB_REF#refs/tags/v}" >> $GITHUB_OUTPUT
+            echo "channel=stable" >> $GITHUB_OUTPUT
+          else
+            echo "version=${RAW_VER}-dev.${DATE_TAG}.${COMMIT_HASH}" >> $GITHUB_OUTPUT
+            echo "channel=nightly" >> $GITHUB_OUTPUT
+          fi
+
+      - name: "Compile Fux CLI Multiarch"
+        run: |
+          cd cli
+          export RUSTFLAGS="-C target-feature=+crt-static"
+          cargo zigbuild --release --target x86_64-unknown-linux-musl || \
+            cargo build --release --target x86_64-unknown-linux-musl
+          cargo zigbuild --release --target aarch64-unknown-linux-musl || \
+            cargo build --release --target aarch64-unknown-linux-musl
+          cargo zigbuild --release --target x86_64-pc-windows-gnu || \
+            cargo build --release --target x86_64-pc-windows-gnu
+
+      - name: "Package Artifacts & Generate Banca Manifest"
+        run: |
+          VERSION="${{ steps.meta.outputs.version }}"
+          CHANNEL="${{ steps.meta.outputs.channel }}"
+          mkdir -p dist/packages
+
+          # Pacotes para instalação manual
+          tar -czf "dist/packages/fux-${VERSION}-linux-amd64.tar.gz" \
+            -C cli/target/x86_64-unknown-linux-musl/release fux \
+            -C "$PWD" README.md LICENSE
+          tar -czf "dist/packages/fux-${VERSION}-linux-arm64.tar.gz" \
+            -C cli/target/aarch64-unknown-linux-musl/release fux \
+            -C "$PWD" README.md LICENSE
+          (cd cli/target/x86_64-pc-windows-gnu/release && \
+            zip -j "$GITHUB_WORKSPACE/dist/packages/fux-${VERSION}-windows-amd64.zip" \
+              fux.exe "$GITHUB_WORKSPACE/README.md" "$GITHUB_WORKSPACE/LICENSE")
+
+          # #49: binários puros + manifesto da Banca v1 (o updater
+          # baixa o binário puro do canal; tar/zip seguem manuais).
+          cp cli/target/x86_64-unknown-linux-musl/release/fux \
+            "dist/packages/fux-${VERSION}-linux-amd64"
+          cp cli/target/aarch64-unknown-linux-musl/release/fux \
+            "dist/packages/fux-${VERSION}-linux-arm64"
+          cp cli/target/x86_64-pc-windows-gnu/release/fux.exe \
+            "dist/packages/fux-${VERSION}-windows-amd64"
+
+          "dist/packages/fux-${VERSION}-linux-amd64" generate-manifest \
+            --channel "$CHANNEL" \
+            --version "$VERSION" \
+            --dir dist/packages \
+            --base-url https://banca.2lp.in/downloads/fuxico
+
+          cd dist/packages
+          sha256sum * > SHA256SUMS
+          cd "$GITHUB_WORKSPACE"
+
+      - name: "Publish Artifacts to Forgejo Generic Packages"
+        env:
+          GAMBI_2LP_IN_TOKEN: ${{ secrets.GAMBI_2LP_IN_TOKEN }}
+        run: |
+          VERSION="${{ steps.meta.outputs.version }}"
+          for PKG in dist/packages/*; do
+            [ -f "$PKG" ] || continue
+            cccp package upload "$PKG" --version "$VERSION"
+          done
 
   # ─────────────────────────────────────────────────────────────────────────────
   # JOB 6 — Container Build, Push & Autonomous CD (obitwo)
