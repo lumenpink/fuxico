@@ -1,3 +1,6 @@
+mod updater;
+mod user_config;
+
 use clap::Parser;
 use serde::Deserialize;
 use std::fs::File;
@@ -61,11 +64,7 @@ struct Cli {
     dialect: Option<String>,
 
     /// Set expiration (e.g. "2h", "24", "7d", "1y")
-    #[arg(
-        short = 'e',
-        long = "expires",
-        visible_alias = "caduca"
-    )]
+    #[arg(short = 'e', long = "expires", visible_alias = "caduca")]
     expires: Option<String>,
 
     /// Burn after reading (delete after single access)
@@ -79,11 +78,7 @@ struct Cli {
     oneshot: bool,
 
     /// Generate an unguessable 16-character secret slug
-    #[arg(
-        short = 's',
-        long = "secret",
-        visible_alias = "segredo"
-    )]
+    #[arg(short = 's', long = "secret", visible_alias = "segredo")]
     secret: bool,
 
     /// Custom slug / alias filename
@@ -106,51 +101,27 @@ struct Cli {
     url: Option<String>,
 
     /// Delete an item by slug
-    #[arg(
-        short = 'd',
-        long = "delete",
-        visible_alias = "apaga"
-    )]
+    #[arg(short = 'd', long = "delete", visible_alias = "apaga")]
     delete: Option<String>,
 
     /// List active files in JSON
-    #[arg(
-        short = 'l',
-        long = "list",
-        visible_alias = "lista"
-    )]
+    #[arg(short = 'l', long = "list", visible_alias = "lista")]
     list: bool,
 
     /// Copy returned URL to clipboard (xclip, wl-copy, pbcopy)
-    #[arg(
-        short = 'c',
-        long = "copy",
-        visible_alias = "copia"
-    )]
+    #[arg(short = 'c', long = "copy", visible_alias = "copia")]
     copy: bool,
 
     /// Initialize an ephemeral Git repository
-    #[arg(
-        long = "git-init",
-        visible_alias = "git",
-        value_name = "NAME"
-    )]
+    #[arg(long = "git-init", visible_alias = "git", value_name = "NAME")]
     git_init: Option<String>,
 
     /// Custom path to config TOML file
-    #[arg(
-        short = 'C',
-        long = "config",
-        visible_alias = "conf"
-    )]
+    #[arg(short = 'C', long = "config", visible_alias = "conf")]
     config: Option<PathBuf>,
 
     /// Quiet mode (suppress stderr messages, URL only on stdout)
-    #[arg(
-        long = "quiet",
-        visible_alias = "calado",
-        alias = "caladinho"
-    )]
+    #[arg(long = "quiet", visible_alias = "calado", alias = "caladinho")]
     quiet: bool,
 
     /// Upload multiple files as a Gist
@@ -172,10 +143,10 @@ fn load_file_config(cli_config: Option<&Path>) -> FileConfig {
         return FileConfig::default();
     }
 
-    if let Ok(env_path) = std::env::var("FUXICO_CONFIG") {
-        if let Ok(content) = std::fs::read_to_string(&env_path) {
-            return toml::from_str(&content).unwrap_or_default();
-        }
+    if let Ok(env_path) = std::env::var("FUXICO_CONFIG")
+        && let Ok(content) = std::fs::read_to_string(&env_path)
+    {
+        return toml::from_str(&content).unwrap_or_default();
     }
 
     let home = std::env::var("HOME").unwrap_or_default();
@@ -187,10 +158,10 @@ fn load_file_config(cli_config: Option<&Path>) -> FileConfig {
     ];
 
     for path in &candidates {
-        if let Ok(content) = std::fs::read_to_string(path) {
-            if let Ok(cfg) = toml::from_str(&content) {
-                return cfg;
-            }
+        if let Ok(content) = std::fs::read_to_string(path)
+            && let Ok(cfg) = toml::from_str(&content)
+        {
+            return cfg;
         }
     }
 
@@ -221,6 +192,35 @@ fn copy_to_clipboard(text: &str) {
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().collect();
+
+    // --version/-V: também é a sanidade pós-instalação do updater (#49).
+    if args.len() == 2 && (args[1] == "--version" || args[1] == "-V") {
+        println!("fux {}", env!("CARGO_PKG_VERSION"));
+        return Ok(());
+    }
+
+    // Subcomandos do updater XDG/Banca (#49): não são uploads, então
+    // são despachados antes do parser principal.
+    if let Some(sub) = args.get(1)
+        && matches!(
+            sub.as_str(),
+            "config" | "check-update" | "update" | "generate-manifest"
+        )
+    {
+        let rest: Vec<String> = args.iter().skip(2).cloned().collect();
+        match updater::run_subcommand(sub, &rest) {
+            Ok(code) => std::process::exit(code),
+            Err(e) => {
+                eprintln!("[fux] {}", e);
+                std::process::exit(1);
+            }
+        }
+    }
+
+    // Checagem de atualização no startup: thread destacada,
+    // não-bloqueante, alerta só em stderr (#49 item 4).
+    updater::startup_check_async();
+
     if args.iter().any(|a| a == "--ajuda" || a == "--socorro") {
         use clap::CommandFactory;
         let mut cmd = Cli::command();
@@ -258,18 +258,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "rustypaste" | "rpaste" | "rusty"
     );
 
-    let expires = cli
-        .expires
-        .or(file_cfg.expires)
-        .or(file_cfg.caduca);
+    let expires = cli.expires.or(file_cfg.expires).or(file_cfg.caduca);
 
-    let oneshot = cli.oneshot
-        || file_cfg.oneshot.unwrap_or(false)
-        || file_cfg.queima.unwrap_or(false);
+    let oneshot =
+        cli.oneshot || file_cfg.oneshot.unwrap_or(false) || file_cfg.queima.unwrap_or(false);
 
-    let secret = cli.secret
-        || file_cfg.secret.unwrap_or(false)
-        || file_cfg.segredo.unwrap_or(false);
+    let secret =
+        cli.secret || file_cfg.secret.unwrap_or(false) || file_cfg.segredo.unwrap_or(false);
 
     let quiet = cli.quiet;
 
@@ -337,13 +332,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
 
         let mut payload = serde_json::Map::new();
-        payload.insert("name".to_string(), serde_json::Value::String(repo_name.clone()));
+        payload.insert(
+            "name".to_string(),
+            serde_json::Value::String(repo_name.clone()),
+        );
         if let Some(ref exp) = expires {
-            payload.insert("expires".to_string(), serde_json::Value::String(exp.clone()));
+            payload.insert(
+                "expires".to_string(),
+                serde_json::Value::String(exp.clone()),
+            );
         }
 
-        let mut req = ureq::post(&format!("{}/api/git", server))
-            .header("Content-Type", "application/json");
+        let mut req =
+            ureq::post(&format!("{}/api/git", server)).header("Content-Type", "application/json");
 
         if !token.is_empty() {
             req = req.header("Authorization", format!("Bearer {}", token));
@@ -360,10 +361,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .unwrap_or("")
             .to_string();
 
-        if let Some(tok) = resp_json.get("x_token").and_then(|v| v.as_str()) {
-            if !quiet {
-                eprintln!("ficha do repositório (X-Token): {}", tok);
-            }
+        if let Some(tok) = resp_json.get("x_token").and_then(|v| v.as_str())
+            && !quiet
+        {
+            eprintln!("ficha do repositório (X-Token): {}", tok);
         }
 
         if !quiet {
@@ -388,7 +389,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let mut files_map = serde_json::Map::new();
         for path in &cli.gist {
             let content = std::fs::read_to_string(path).map_err(|e| {
-                eprintln!("arquivo não encontrado ou inválido {}: {}", path.display(), e);
+                eprintln!(
+                    "arquivo não encontrado ou inválido {}: {}",
+                    path.display(),
+                    e
+                );
                 std::process::exit(1);
             })?;
             let file_name = path
@@ -407,7 +412,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             payload.insert("title".to_string(), serde_json::Value::String(name.clone()));
         }
         if let Some(ref exp) = expires {
-            payload.insert("expires".to_string(), serde_json::Value::String(exp.clone()));
+            payload.insert(
+                "expires".to_string(),
+                serde_json::Value::String(exp.clone()),
+            );
         }
         if oneshot {
             payload.insert("oneshot".to_string(), serde_json::Value::Bool(true));
@@ -427,15 +435,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .send_json(serde_json::Value::Object(payload))
             .unwrap_or_else(|e| handle_req_error(e));
 
-        if !quiet {
-            if let Some(x_token) = resp.headers().get("x-token").and_then(|v| v.to_str().ok()) {
-                eprintln!("Management Token (X-Token): {}", x_token);
-            }
+        if !quiet && let Some(x_token) = resp.headers().get("x-token").and_then(|v| v.to_str().ok())
+        {
+            eprintln!("Management Token (X-Token): {}", x_token);
         }
 
         let body: String = resp.body_mut().read_to_string()?;
         let final_url = if let Ok(json_val) = serde_json::from_str::<serde_json::Value>(&body) {
-            json_val.get("url").and_then(|u| u.as_str()).unwrap_or(&body).trim().to_string()
+            json_val
+                .get("url")
+                .and_then(|u| u.as_str())
+                .unwrap_or(&body)
+                .trim()
+                .to_string()
         } else {
             body.trim().to_string()
         };
@@ -493,10 +505,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .send(body.as_slice())
             .unwrap_or_else(|e| handle_req_error(e));
 
-        if !quiet {
-            if let Some(x_token) = resp.headers().get("x-token").and_then(|v| v.to_str().ok()) {
-                eprintln!("Management Token (X-Token): {}", x_token);
-            }
+        if !quiet && let Some(x_token) = resp.headers().get("x-token").and_then(|v| v.to_str().ok())
+        {
+            eprintln!("Management Token (X-Token): {}", x_token);
         }
 
         let result_url = resp.body_mut().read_to_string()?;
@@ -580,10 +591,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .send(body.as_slice())
         .unwrap_or_else(|e| handle_req_error(e));
 
-    if !quiet {
-        if let Some(x_token) = resp.headers().get("x-token").and_then(|v| v.to_str().ok()) {
-            eprintln!("Management Token (X-Token): {}", x_token);
-        }
+    if !quiet && let Some(x_token) = resp.headers().get("x-token").and_then(|v| v.to_str().ok()) {
+        eprintln!("Management Token (X-Token): {}", x_token);
     }
 
     let result_url = resp.body_mut().read_to_string()?;
@@ -610,14 +619,22 @@ fn append_field(body: &mut Vec<u8>, boundary: &str, name: &str, value: &str) {
 fn handle_req_error(err: ureq::Error) -> ! {
     match err {
         ureq::Error::StatusCode(401) => {
-            eprintln!("[fux] acesso negado (HTTP 401): ficha/token de autenticação incorreto ou ausente.");
-            eprintln!("[fux] dica: use 'fux -t <sua-ficha>' ou configure 'token = \"...\"' em ~/.config/fux/config.toml");
+            eprintln!(
+                "[fux] acesso negado (HTTP 401): ficha/token de autenticação incorreto ou ausente."
+            );
+            eprintln!(
+                "[fux] dica: use 'fux -t <sua-ficha>' ou configure 'token = \"...\"' em ~/.config/fux/config.toml"
+            );
         }
         ureq::Error::StatusCode(400) => {
-            eprintln!("[fux] requisição rejeitada (HTTP 400): verifique os parâmetros ou a extensão do arquivo.");
+            eprintln!(
+                "[fux] requisição rejeitada (HTTP 400): verifique os parâmetros ou a extensão do arquivo."
+            );
         }
         ureq::Error::StatusCode(413) => {
-            eprintln!("[fux] arquivo grande demais (HTTP 413): o tamanho ultrapassa o limite máximo do servidor.");
+            eprintln!(
+                "[fux] arquivo grande demais (HTTP 413): o tamanho ultrapassa o limite máximo do servidor."
+            );
         }
         ureq::Error::StatusCode(code) => {
             eprintln!("[fux] erro do servidor (HTTP {}).", code);

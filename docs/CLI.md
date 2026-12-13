@@ -94,3 +94,41 @@ oneshot = false
 # Copiar automaticamente para o clipboard
 clipboard = true
 ```
+
+---
+
+## 5. Atualização pela Banca (`fux update`) — #49
+
+O cliente nativo se atualiza a partir dos manifestos de canal da Banca
+(`https://banca.2lp.in/downloads/fuxico/<canal>.json`, contrato v1, o
+mesmo do Mocambo), com conformidade OpenDesktop/XDG:
+
+- Configuração do updater no mesmo `config.toml` acima
+  (`$XDG_CONFIG_HOME/fux/config.toml`): `channel` (`stable`|`nightly`),
+  `pinned`, `pin`, `auto_check` (padrão `true`),
+  `check_interval_hours` (padrão 24) e `auto_update` (padrão `false`).
+- Estado da última checagem em `$XDG_STATE_HOME/fux/update_check.json`.
+- Precedência de canal: `--channel` > env `FUXICO_CHANNEL` >
+  `config.toml` > `stable`. A base do manifesto pode ser trocada com
+  `--base-url` ou `FUXICO_UPDATE_BASE_URL` (inclusive `file://`).
+- Pin (`pinned = true` ou `pin = "<versão>"`) bloqueia updates sem
+  `--force` e silencia o alerta de startup.
+
+```bash
+fux config show                 # mostra as chaves do updater
+fux config set-channel nightly  # troca o canal
+fux config pin                  # fixa a versão atual (unpin desfaz)
+fux config set-auto-update true # atualiza sozinho no próximo arranque
+
+fux check-update                # confere o canal e grava o estado
+fux update                      # baixa, confere sha256/tamanho e instala
+```
+
+O `update` é atômico: confere tamanho e SHA-256 **antes** de instalar,
+grava temporário no mesmo diretório, faz backup em `fux.bak`, substitui
+`~/.local/bin/fux` via rename e testa o binário novo com `--version`;
+qualquer falha restaura o backup (rollback). No startup dos comandos
+normais, uma checagem não-bloqueante (respeitando `auto_check` e o
+intervalo) avisa em **stderr** se houver versão mais nova — stdout
+continua sendo só a URL, como manda a regra de ouro. Detalhes e
+decisões de adaptação: `docs/specs/49-updater-opendesktop-xdg.md`.
