@@ -83,10 +83,10 @@ class Config
 
     public function isAuthorized(?string $token): bool
     {
-        if (empty($this->authTokens)) {
-            return true;
-        }
-
+        // Fail-closed (#84): sem fichas mestres configuradas, nenhuma
+        // ficha autentica. O modo público é outra chave ($publicMode) e
+        // não passa por aqui — o que é público por desenho continua
+        // público pelas regras dele, nunca por aceitar ficha qualquer.
         if ($token === null || trim($token) === '') {
             return false;
         }
