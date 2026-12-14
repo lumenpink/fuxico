@@ -1,0 +1,15 @@
+[package]
+name = "fuxico-server-rs"
+version = "0.1.0-dev.1"
+edition = "2021"
+license = "GPL-3.0-or-later"
+description = "Fuxico em Rust — porto do servidor PHP (server-php/) com a mesma interface, no monorepo do Fuxico"
+authors = ["Lumen Pink <hi@lumen.pink>"]
+
+[[bin]]
+name = "fuxico-server-rs"
+path = "src/main.rs"
+
+[dependencies]
+axum = "0.8"
+tokio = { version = "1", features = ["full"] }
