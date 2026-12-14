@@ -1,0 +1,98 @@
+<!DOCTYPE html>
+<html lang="pt">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>404 - Essa fofoca já prescreveu</title>
+    <link href="https://fonts.googleapis.com/css2?family=Anton&family=Space+Mono:wght@400;700&display=swap" rel="stylesheet">
+    <style>
+        body {
+            background-color: #121016;
+            background-image: radial-gradient(circle, rgba(226, 248, 53, 0.05) 1.5px, transparent 1.5px);
+            background-size: 20px 20px;
+            color: #f5f4ef;
+            font-family: 'Space Mono', monospace;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            min-height: 100vh;
+            padding: 20px;
+            margin: 0;
+        }
+        .error-card {
+            background: #1a1622;
+            border: 2px solid #ff2a85;
+            box-shadow: 6px 6px 0px #e2f835;
+            padding: 40px 30px;
+            max-width: 540px;
+            text-align: center;
+        }
+        .trans-stripe {
+            display: flex;
+            flex-direction: column;
+            width: 100%;
+            height: 18px;
+            margin-bottom: 24px;
+            border-bottom: 2px solid #000;
+        }
+        .trans-stripe-line {
+            flex: 1;
+            width: 100%;
+        }
+        .trans-stripe-line.blue { background-color: #5BCEFA; }
+        .trans-stripe-line.pink { background-color: #F5A9B8; }
+        .trans-stripe-line.white { background-color: #FFFFFF; }
+        .error-code {
+            font-family: 'Anton', sans-serif;
+            font-size: 5rem;
+            color: #ff2a85;
+            line-height: 1;
+            margin-bottom: 12px;
+            text-shadow: 3px 3px 0px #000;
+        }
+        .error-title {
+            font-family: 'Anton', sans-serif;
+            font-size: 1.8rem;
+            color: #e2f835;
+            margin-bottom: 16px;
+            text-transform: uppercase;
+        }
+        .error-desc {
+            font-size: 0.95rem;
+            color: #9f97ad;
+            margin-bottom: 28px;
+            line-height: 1.5;
+        }
+        .btn-home {
+            display: inline-block;
+            background: #e2f835;
+            color: #000;
+            border: 2px solid #000;
+            box-shadow: 3px 3px 0px #000;
+            padding: 12px 24px;
+            font-weight: 700;
+            text-decoration: none;
+            text-transform: uppercase;
+        }
+        .btn-home:hover {
+            background: #ccee22;
+            transform: translate(-1px, -1px);
+        }
+    </style>
+</head>
+<body>
+    <div class="error-card">
+        <div class="trans-stripe" role="img" aria-label="Faixa do Orgulho Trans">
+            <div class="trans-stripe-line blue"></div>
+            <div class="trans-stripe-line pink"></div>
+            <div class="trans-stripe-line white"></div>
+            <div class="trans-stripe-line pink"></div>
+            <div class="trans-stripe-line blue"></div>
+        </div>
+        <div class="error-code">404</div>
+        <h1 class="error-title">Essa fofoca já prescreveu</h1>
+        <p class="error-desc">Essa fofoca já prescreveu (ou o link foi digitado errado).</p>
+        <a href="/" class="btn-home">Voltar pro início e fuxicar outra coisa</a>
+    </div>
+</body>
+</html>

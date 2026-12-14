@@ -2,6 +2,7 @@ data/
 vendor/
 .antigravity
 cli/target/
+server-rs/target/
 .phpunit.result.cache
 coverage/
 public_reports/

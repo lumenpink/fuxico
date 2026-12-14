@@ -1,0 +1,1396 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>FUXICO - Word-of-mouth street mischief</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Anton&family=Space+Mono:ital,wght@0,400;0,700;1,400&family=Space+Grotesk:wght@500;700&display=swap" rel="stylesheet">
+    <style>
+        :root {
+            --bg-color: #121016;
+            --card-bg: #1a1622;
+            --card-surface: #221c2e;
+            --text-main: #f5f4ef;
+            --text-muted: #9f97ad;
+            --acid-yellow: #e2f835;
+            --acid-yellow-hover: #ccee22;
+            --electric-pink: #ff2a85;
+            --tape-black: #0a080d;
+            --border-width: 2px;
+            --border-color: #383047;
+            --border-acid: #e2f835;
+            --font-display: 'Anton', -apple-system, sans-serif;
+            --font-heading: 'Space Grotesk', -apple-system, sans-serif;
+            --font-mono: 'Space Mono', monospace;
+            --shadow-hard: 4px 4px 0px #0a080d;
+            --shadow-acid: 4px 4px 0px #e2f835;
+            --shadow-pink: 4px 4px 0px #ff2a85;
+        }
+
+        * { box-sizing: border-box; margin: 0; padding: 0; }
+
+        body {
+            font-family: var(--font-mono);
+            background-color: var(--bg-color);
+            background-image: 
+                radial-gradient(circle, rgba(226, 248, 53, 0.05) 1.5px, transparent 1.5px),
+                radial-gradient(circle at 10% 20%, rgba(255, 42, 133, 0.08) 0%, transparent 40%),
+                radial-gradient(circle at 90% 80%, rgba(226, 248, 53, 0.06) 0%, transparent 40%);
+            background-size: 20px 20px, 100% 100%, 100% 100%;
+            color: var(--text-main);
+            min-height: 100vh;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            padding: 24px 16px;
+        }
+
+        /* Tape effect decor */
+        .duct-tape {
+            position: absolute;
+            top: -2px;
+            left: 50%;
+            transform: translateX(-50%) rotate(-2.5deg);
+            background: rgba(226, 248, 53, 0.96);
+            color: #000;
+            font-family: var(--font-display);
+            font-size: 0.75rem;
+            letter-spacing: 2px;
+            padding: 4px 34px;
+            box-shadow: 3px 3px 0px rgba(0,0,0,0.6);
+            z-index: 10;
+            user-select: none;
+            text-transform: uppercase;
+            clip-path: polygon(
+                0% 4px, 4px 0%, 8px 3px, 12px 0%, 100% 0%, 
+                97% 6px, 100% 12px, 98% 18px, 100% 100%, 
+                96% 96%, 92% 100%, 88% 97%, 0% 100%, 
+                3% 82%, 0% 64%, 2% 48%, 0% 32%, 3% 16%
+            );
+        }
+
+        .container {
+            position: relative;
+            width: 100%;
+            max-width: 840px;
+            background: var(--card-bg);
+            border: var(--border-width) solid var(--acid-yellow);
+            box-shadow: 8px 12px 0px #0a080d, 8px 12px 0px 2px var(--electric-pink);
+            overflow: visible;
+            display: flex;
+            flex-direction: column;
+            margin-top: 10px;
+        }
+
+        /* Trans Pride Stripe */
+        .trans-stripe {
+            display: flex;
+            flex-direction: column;
+            width: 100%;
+            height: 25px;
+            flex-shrink: 0;
+            border-bottom: 2px solid #000;
+        }
+
+        .trans-stripe.bottom {
+            border-top: 2px solid #000;
+            border-bottom: none;
+        }
+
+        .trans-stripe-line {
+            flex: 1;
+            width: 100%;
+        }
+
+        .trans-stripe-line.blue { background-color: #5BCEFA; }
+        .trans-stripe-line.pink { background-color: #F5A9B8; }
+        .trans-stripe-line.white { background-color: #FFFFFF; }
+
+        /* Top Header */
+        .top-bar {
+            background: var(--tape-black);
+            padding: 16px 24px 18px 24px;
+            border-bottom: var(--border-width) solid var(--border-color);
+            display: flex;
+            flex-direction: column;
+            gap: 6px;
+        }
+
+        .brand-row {
+            display: flex;
+            align-items: flex-start;
+            justify-content: space-between;
+            flex-wrap: wrap;
+            gap: 12px;
+        }
+
+        .brand-box {
+            display: inline-flex;
+            flex-direction: column;
+            width: fit-content;
+        }
+
+        .brand {
+            font-family: var(--font-display);
+            font-size: 2.8rem;
+            line-height: 0.95;
+            letter-spacing: 1px;
+            color: var(--acid-yellow);
+            text-shadow: 3px 3px 0px var(--electric-pink);
+            text-transform: uppercase;
+        }
+
+        .brand-desc {
+            font-family: var(--font-heading);
+            font-size: 0.81rem;
+            font-weight: 700;
+            color: var(--acid-yellow);
+            text-transform: uppercase;
+            letter-spacing: 0.5px;
+            line-height: 1.15;
+            margin-top: 5px;
+            width: 100%;
+        }
+
+        .brand-desc-line {
+            display: block;
+            width: 100%;
+            text-align: justify;
+            text-align-last: justify;
+        }
+
+        /* Zine Collage Centerpiece */
+        .zine-header-collage {
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            position: relative;
+            flex: 1;
+            margin: 0 10px;
+            padding: 4px 6px;
+            min-width: 250px;
+            max-width: 460px;
+            gap: 6px;
+        }
+
+        .zine-decor-layer {
+            position: absolute;
+            inset: 0;
+            pointer-events: none;
+            overflow: hidden;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            opacity: 0.85;
+            z-index: 0;
+        }
+
+        .zine-halftone-svg {
+            position: absolute;
+            width: 100%;
+            height: 100%;
+            opacity: 0.65;
+        }
+
+        .zine-stamp-watermark {
+            font-family: var(--font-display);
+            font-size: 0.65rem;
+            letter-spacing: 3px;
+            color: rgba(255, 42, 133, 0.22);
+            transform: rotate(-5deg);
+            white-space: nowrap;
+            user-select: none;
+            border: 1px dashed rgba(255, 42, 133, 0.28);
+            padding: 2px 8px;
+        }
+
+        .zine-scrap {
+            position: relative;
+            z-index: 1;
+            display: inline-flex;
+            transition: transform 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+        }
+
+        .zine-scrap:hover {
+            transform: scale(1.03) !important;
+            z-index: 5;
+        }
+
+        .scrap-tagline {
+            transform: rotate(-2.2deg);
+            align-self: flex-start;
+            margin-left: 6px;
+        }
+
+        .scrap-cultural {
+            transform: rotate(1.8deg);
+            align-self: flex-end;
+            margin-top: -3px;
+            margin-right: 6px;
+        }
+
+        /* Tape Strips */
+        .tape-strip {
+            position: absolute;
+            width: 26px;
+            height: 10px;
+            background: rgba(226, 248, 53, 0.45);
+            backdrop-filter: blur(1px);
+            border-left: 1px dashed rgba(0,0,0,0.3);
+            border-right: 1px dashed rgba(0,0,0,0.3);
+            box-shadow: 1px 1px 2px rgba(0,0,0,0.4);
+            z-index: 3;
+            pointer-events: none;
+        }
+
+        .tape-left {
+            top: -5px;
+            left: -8px;
+            transform: rotate(-16deg);
+            background: rgba(255, 42, 133, 0.55);
+        }
+
+        .tape-right {
+            bottom: -5px;
+            right: -8px;
+            transform: rotate(14deg);
+            background: rgba(226, 248, 53, 0.5);
+        }
+
+        .badge-box {
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            gap: 6px;
+            padding: 5px 12px;
+            font-family: var(--font-mono);
+            font-size: 0.73rem;
+            font-weight: 700;
+            text-align: center;
+            box-sizing: border-box;
+            user-select: none;
+            white-space: nowrap;
+        }
+
+        .tagline-badge {
+            background: var(--tape-black);
+            color: var(--acid-yellow);
+            border: 1.5px solid var(--border-color);
+            box-shadow: 3px 3px 0px #000, 3px 3px 0px 1px var(--acid-yellow);
+            clip-path: polygon(1% 0%, 100% 2%, 99% 100%, 0% 98%);
+        }
+
+        .cultural-badge {
+            background: #140d1a;
+            color: #5BCEFA;
+            border: 1.5px solid #F5A9B8;
+            box-shadow: 3px 3px 0px #000, 3px 3px 0px 1px var(--electric-pink);
+            clip-path: polygon(0% 2%, 99% 0%, 100% 98%, 1% 100%);
+        }
+
+        .lang-switch {
+            display: flex;
+            flex-direction: column;
+            gap: 4px;
+            background: var(--card-surface);
+            padding: 4px;
+            border: 1px solid var(--border-color);
+        }
+
+        .lang-btn {
+            background: transparent;
+            border: none;
+            color: var(--text-muted);
+            font-family: var(--font-mono);
+            font-size: 0.75rem;
+            font-weight: 700;
+            padding: 6px 10px;
+            cursor: pointer;
+            transition: all 0.15s ease;
+            text-align: center;
+        }
+
+        .lang-btn:hover {
+            color: var(--acid-yellow);
+        }
+
+        .lang-btn.active {
+            background: var(--acid-yellow);
+            color: #000;
+            box-shadow: 2px 2px 0px #000;
+        }
+
+        @media (max-width: 680px) {
+            .brand-row {
+                flex-direction: column;
+                align-items: center;
+                gap: 12px;
+            }
+            .zine-header-collage {
+                margin: 8px 0;
+                width: 100%;
+                max-width: 100%;
+            }
+            .scrap-tagline, .scrap-cultural {
+                align-self: center;
+                margin-left: 0;
+                margin-right: 0;
+            }
+            .badge-box {
+                white-space: normal;
+            }
+        }
+
+        /* Token Section */
+        .token-group {
+            display: flex;
+            flex-direction: column;
+            gap: 6px;
+            margin-top: 14px;
+        }
+
+        .token-label {
+            font-size: 0.8rem;
+            font-weight: 700;
+            color: var(--text-muted);
+            display: flex;
+            justify-content: space-between;
+        }
+
+        .token-input {
+            width: 100%;
+            background: var(--card-surface);
+            border: 1px solid var(--border-color);
+            padding: 10px 14px;
+            color: var(--acid-yellow);
+            font-family: var(--font-mono);
+            font-size: 0.9rem;
+            outline: none;
+            transition: border-color 0.2s;
+        }
+
+        .token-input:focus {
+            border-color: var(--acid-yellow);
+            box-shadow: 2px 2px 0px var(--acid-yellow);
+        }
+
+        /* Tabs */
+        .tabs {
+            display: flex;
+            background: #14111a;
+            border-bottom: var(--border-width) solid var(--border-color);
+        }
+
+        .tab-btn {
+            flex: 1;
+            padding: 14px 20px;
+            background: none;
+            border: none;
+            border-right: 1px solid var(--border-color);
+            color: var(--text-muted);
+            font-family: var(--font-heading);
+            font-weight: 700;
+            font-size: 0.95rem;
+            text-transform: uppercase;
+            letter-spacing: 1px;
+            cursor: pointer;
+            transition: all 0.2s ease;
+        }
+
+        .tab-btn:last-child {
+            border-right: none;
+        }
+
+        .tab-btn:hover {
+            color: var(--text-main);
+            background: rgba(226, 248, 53, 0.05);
+        }
+
+        .tab-btn.active {
+            color: #000;
+            background: var(--acid-yellow);
+            box-shadow: inset 0 -3px 0px var(--electric-pink);
+        }
+
+        /* Main Content */
+        .content-body {
+            padding: 28px 24px;
+        }
+
+        .tab-pane {
+            display: none;
+        }
+
+        .tab-pane.active {
+            display: block;
+        }
+
+        /* Zine Dropzone */
+        .dropzone {
+            border: 2px dashed var(--acid-yellow);
+            background: #15111c;
+            padding: 44px 20px;
+            text-align: center;
+            cursor: pointer;
+            transition: all 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+            position: relative;
+            box-shadow: inset 0 0 20px rgba(0,0,0,0.4);
+            overflow: hidden;
+        }
+
+        .dropzone-stamp {
+            position: absolute;
+            font-family: var(--font-display);
+            font-size: 2.2rem;
+            letter-spacing: 4px;
+            color: rgba(255, 42, 133, 0.05);
+            transform: translate(-50%, -50%) rotate(-10deg);
+            top: 50%;
+            left: 50%;
+            pointer-events: none;
+            white-space: nowrap;
+            user-select: none;
+        }
+
+        .dropzone:hover, .dropzone.dragover {
+            border-color: var(--electric-pink);
+            background: #201729;
+            transform: scale(0.995);
+            box-shadow: 4px 4px 0px var(--electric-pink);
+        }
+
+        .drop-icon {
+            font-size: 2.8rem;
+            margin-bottom: 12px;
+            display: block;
+            filter: drop-shadow(2px 2px 0px var(--electric-pink));
+        }
+
+        .drop-text {
+            font-family: var(--font-heading);
+            font-size: 1.35rem;
+            font-weight: 700;
+            color: var(--text-main);
+            margin-bottom: 6px;
+        }
+
+        .drop-sub {
+            font-size: 0.85rem;
+            color: var(--text-muted);
+        }
+
+        .dymo-tape {
+            display: inline-block;
+            background: #0a080d;
+            color: #fff;
+            font-family: var(--font-mono);
+            font-weight: 700;
+            font-size: 0.72rem;
+            letter-spacing: 1.5px;
+            padding: 2px 8px;
+            border: 1px solid #383047;
+            box-shadow: 2px 2px 0px #000;
+            transform: rotate(-1deg);
+            margin-left: 6px;
+        }
+
+        /* Options */
+        .options-grid {
+            display: grid;
+            grid-template-columns: repeat(2, 1fr);
+            gap: 12px;
+            margin: 16px 0;
+        }
+
+        @media (max-width: 520px) {
+            .options-grid {
+                grid-template-columns: 1fr;
+            }
+        }
+
+        /* Advanced Options Drawer */
+        .advanced-drawer {
+            margin: 18px 0;
+            border: 1px dashed var(--border-color);
+            background: rgba(0, 0, 0, 0.25);
+            padding: 10px 14px;
+            transition: all 0.2s ease;
+        }
+
+        .advanced-drawer[open] {
+            border-style: solid;
+            border-color: var(--acid-yellow);
+            background: var(--card-surface);
+            padding: 14px 16px;
+        }
+
+        .advanced-summary {
+            cursor: pointer;
+            font-family: var(--font-heading);
+            font-size: 0.85rem;
+            text-transform: uppercase;
+            letter-spacing: 0.5px;
+            color: var(--acid-yellow);
+            user-select: none;
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            outline: none;
+        }
+
+        .advanced-summary:hover {
+            color: var(--electric-pink);
+        }
+
+        .option-item {
+            background: var(--card-surface);
+            border: 1px solid var(--border-color);
+            padding: 12px 16px;
+            display: flex;
+            align-items: center;
+            gap: 12px;
+            cursor: pointer;
+            user-select: none;
+            transition: all 0.15s ease;
+        }
+
+        .option-item:hover {
+            border-color: var(--acid-yellow);
+            background: #272033;
+        }
+
+        .option-item input[type="checkbox"] {
+            appearance: none;
+            width: 18px;
+            height: 18px;
+            border: 2px solid var(--text-muted);
+            background: var(--tape-black);
+            cursor: pointer;
+            position: relative;
+        }
+
+        .option-item input[type="checkbox"]:checked {
+            border-color: var(--acid-yellow);
+            background: var(--acid-yellow);
+        }
+
+        .option-item input[type="checkbox"]:checked::after {
+            content: '✔';
+            position: absolute;
+            top: -2px;
+            left: 2px;
+            font-size: 13px;
+            color: #000;
+            font-weight: bold;
+        }
+
+        .option-label {
+            font-size: 0.85rem;
+            font-weight: 700;
+            color: var(--text-main);
+            display: inline-flex;
+            align-items: center;
+        }
+
+        /* Zine Tooltips */
+        .tip-trigger {
+            position: relative;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            width: 17px;
+            height: 17px;
+            border-radius: 50%;
+            background: #272033;
+            border: 1px solid var(--acid-yellow);
+            color: var(--acid-yellow);
+            font-family: var(--font-mono);
+            font-size: 0.65rem;
+            font-weight: 700;
+            cursor: help;
+            margin-left: 8px;
+            vertical-align: middle;
+            user-select: none;
+            line-height: 1;
+            box-shadow: 1px 1px 0px #000;
+        }
+
+        .tip-trigger:hover, .tip-trigger:focus {
+            background: var(--electric-pink);
+            border-color: #fff;
+            color: #fff;
+            outline: none;
+            box-shadow: 2px 2px 0px #000;
+        }
+
+        .tip-bubble {
+            visibility: hidden;
+            opacity: 0;
+            position: absolute;
+            bottom: calc(100% + 10px);
+            left: 50%;
+            transform: translateX(-50%);
+            background: #0a080d;
+            border: 1px solid var(--electric-pink);
+            box-shadow: 4px 4px 0px #000, 4px 4px 0px 1px var(--acid-yellow);
+            color: #f5f4ef;
+            font-family: var(--font-mono);
+            font-size: 0.72rem;
+            font-weight: 400;
+            padding: 10px 14px;
+            width: 270px;
+            max-width: 82vw;
+            line-height: 1.45;
+            z-index: 1000;
+            pointer-events: none;
+            transition: opacity 0.15s ease, visibility 0.15s ease;
+            text-align: left;
+            white-space: normal;
+        }
+
+        .tip-bubble::after {
+            content: '';
+            position: absolute;
+            top: 100%;
+            left: 50%;
+            transform: translateX(-50%);
+            border-width: 6px;
+            border-style: solid;
+            border-color: var(--electric-pink) transparent transparent transparent;
+        }
+
+        .tip-trigger:hover .tip-bubble,
+        .tip-trigger:focus .tip-bubble {
+            visibility: visible;
+            opacity: 1;
+        }
+
+        .form-row {
+            display: flex;
+            flex-direction: column;
+            gap: 8px;
+            margin-bottom: 18px;
+        }
+
+        .form-label {
+            font-size: 0.85rem;
+            font-weight: 700;
+            color: var(--text-muted);
+        }
+
+        .form-control {
+            width: 100%;
+            background: var(--card-surface);
+            border: 1px solid var(--border-color);
+            padding: 12px 14px;
+            color: var(--text-main);
+            font-family: var(--font-mono);
+            font-size: 0.95rem;
+            outline: none;
+        }
+
+        .form-control:focus {
+            border-color: var(--acid-yellow);
+            box-shadow: 2px 2px 0px var(--acid-yellow);
+        }
+
+        /* Action Button */
+        .btn-action {
+            width: 100%;
+            background: var(--acid-yellow);
+            color: #000;
+            border: 2px solid #000;
+            box-shadow: 4px 4px 0px #000, 4px 4px 0px 2px var(--electric-pink);
+            padding: 16px 24px;
+            font-family: var(--font-heading);
+            font-weight: 700;
+            font-size: 1.15rem;
+            text-transform: uppercase;
+            letter-spacing: 1px;
+            cursor: pointer;
+            transition: all 0.1s ease;
+            margin-top: 10px;
+        }
+
+        .btn-action:hover {
+            background: var(--acid-yellow-hover);
+            transform: translate(-1px, -1px);
+            box-shadow: 5px 5px 0px #000, 5px 5px 0px 2px var(--electric-pink);
+        }
+
+        .btn-action:active {
+            transform: translate(2px, 2px);
+            box-shadow: 2px 2px 0px #000;
+        }
+
+        .btn-action:disabled {
+            opacity: 0.6;
+            cursor: not-allowed;
+            transform: none;
+        }
+
+        /* Result Banner */
+        .result-box {
+            display: none;
+            margin-top: 24px;
+            padding: 18px;
+            background: #16261c;
+            border: 2px solid #38a169;
+            box-shadow: 4px 4px 0px #0a080d;
+        }
+
+        .result-box.open {
+            display: block;
+        }
+
+        .result-title {
+            font-family: var(--font-heading);
+            font-size: 1rem;
+            font-weight: 700;
+            color: #48bb78;
+            margin-bottom: 8px;
+        }
+
+        .result-url-row {
+            display: flex;
+            gap: 10px;
+            align-items: center;
+        }
+
+        .result-input {
+            flex: 1;
+            background: #0d1610;
+            border: 1px solid #276749;
+            padding: 10px 12px;
+            color: #9ae6b4;
+            font-family: var(--font-mono);
+            font-size: 0.95rem;
+            outline: none;
+        }
+
+        .btn-copy {
+            background: #38a169;
+            color: #fff;
+            border: 1px solid #000;
+            font-family: var(--font-heading);
+            font-weight: 700;
+            padding: 10px 16px;
+            cursor: pointer;
+            box-shadow: 2px 2px 0px #000;
+        }
+
+        .btn-copy:hover {
+            background: #48bb78;
+        }
+
+        /* Dashboard & Stats */
+        .stats-grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+            gap: 12px;
+            margin-bottom: 24px;
+        }
+
+        .stat-card {
+            background: var(--tape-black);
+            border: 1px solid var(--border-color);
+            padding: 14px;
+            text-align: center;
+            box-shadow: 3px 3px 0px rgba(0,0,0,0.5);
+        }
+
+        .stat-val {
+            font-family: var(--font-display);
+            font-size: 1.9rem;
+            color: var(--acid-yellow);
+        }
+
+        .stat-label {
+            font-size: 0.75rem;
+            font-weight: 700;
+            color: var(--text-muted);
+            text-transform: uppercase;
+            letter-spacing: 0.5px;
+            margin-top: 4px;
+        }
+
+        .filter-row {
+            display: flex;
+            gap: 10px;
+            margin-bottom: 18px;
+            flex-wrap: wrap;
+        }
+
+        .dash-table {
+            width: 100%;
+            border-collapse: collapse;
+            font-size: 0.85rem;
+        }
+
+        .dash-table th {
+            background: var(--tape-black);
+            color: var(--acid-yellow);
+            font-family: var(--font-heading);
+            font-weight: 700;
+            text-transform: uppercase;
+            letter-spacing: 1px;
+            padding: 12px;
+            text-align: left;
+            border-bottom: 2px solid var(--border-color);
+        }
+
+        .dash-table td {
+            padding: 12px;
+            border-bottom: 1px solid var(--border-color);
+            background: var(--card-bg);
+        }
+
+        .dash-table tr:hover td {
+            background: var(--card-surface);
+        }
+
+        .badge {
+            display: inline-block;
+            padding: 2px 8px;
+            font-size: 0.7rem;
+            font-weight: 700;
+            text-transform: uppercase;
+            border: 1px solid #000;
+            box-shadow: 1px 1px 0px #000;
+        }
+
+        .badge-file { background: var(--acid-yellow); color: #000; }
+        .badge-doc { background: #c084fc; color: #000; }
+        .badge-url { background: #38bdf8; color: #000; }
+        .badge-oneshot { background: var(--electric-pink); color: #fff; }
+
+        .btn-action-icon {
+            background: var(--card-surface);
+            border: 1px solid var(--border-color);
+            color: var(--text-main);
+            font-family: var(--font-mono);
+            font-size: 0.75rem;
+            padding: 4px 8px;
+            cursor: pointer;
+            box-shadow: 2px 2px 0px #000;
+            text-decoration: none;
+            display: inline-block;
+        }
+
+        .btn-action-icon:hover {
+            border-color: var(--acid-yellow);
+            color: var(--acid-yellow);
+        }
+
+        .btn-delete {
+            border-color: var(--electric-pink);
+            color: var(--electric-pink);
+        }
+
+        .btn-delete:hover {
+            background: var(--electric-pink);
+            color: #fff;
+        }
+
+        /* Modal */
+        .modal {
+            display: none;
+            position: fixed;
+            top: 0; left: 0; width: 100%; height: 100%;
+            background: rgba(10, 8, 13, 0.85);
+            backdrop-filter: blur(5px);
+            z-index: 999;
+            align-items: center;
+            justify-content: center;
+            padding: 20px;
+        }
+
+        .modal.open {
+            display: flex;
+        }
+
+        .modal-card {
+            background: var(--card-bg);
+            border: 2px solid var(--acid-yellow);
+            box-shadow: 8px 8px 0px var(--electric-pink);
+            max-width: 90vw;
+            max-height: 90vh;
+            padding: 24px;
+            position: relative;
+            overflow: auto;
+        }
+
+        .modal-close {
+            position: absolute;
+            top: 10px;
+            right: 14px;
+            background: var(--electric-pink);
+            color: #fff;
+            border: 1px solid #000;
+            font-family: var(--font-mono);
+            font-size: 1.2rem;
+            padding: 2px 8px;
+            cursor: pointer;
+            box-shadow: 2px 2px 0px #000;
+        }
+
+        /* Footer */
+        .footer {
+            margin-top: 24px;
+            text-align: center;
+            font-size: 0.8rem;
+            color: var(--text-muted);
+            letter-spacing: 0.5px;
+        }
+
+        .footer a {
+            color: var(--acid-yellow);
+            text-decoration: none;
+        }
+
+        .footer a:hover {
+            text-decoration: underline;
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <div class="trans-stripe" role="img" aria-label="Faixa do Orgulho Trans">
+            <div class="trans-stripe-line blue"></div>
+            <div class="trans-stripe-line pink"></div>
+            <div class="trans-stripe-line white"></div>
+            <div class="trans-stripe-line pink"></div>
+            <div class="trans-stripe-line blue"></div>
+        </div>
+        <div class="duct-tape">MALÍCIA POPULAR // GOSSIP PROTOCOL</div>
+
+        <!-- Header -->
+        <header class="top-bar">
+            <div class="brand-row">
+                <div class="brand-box">
+                    <h1 class="brand">FUXICO</h1>
+                    <p class="brand-desc">
+                        <span class="brand-desc-line">Ephemeral send</span>
+                        <span class="brand-desc-line">&amp; short links</span>
+                    </p>
+                </div>
+
+                <!-- Zine Style Collage Centerpiece -->
+                <div class="zine-header-collage">
+                    <!-- Halftone & Trash Polka SVG Accent Backdrop -->
+                    <div class="zine-decor-layer" aria-hidden="true">
+                        <svg class="zine-halftone-svg" viewBox="0 0 280 60" preserveAspectRatio="none">
+                            <defs>
+                                <pattern id="halftone-dots" x="0" y="0" width="8" height="8" patternUnits="userSpaceOnUse">
+                                    <circle cx="2" cy="2" r="1.5" fill="rgba(255, 42, 133, 0.25)" />
+                                    <circle cx="6" cy="6" r="1.2" fill="rgba(226, 248, 53, 0.2)" />
+                                </pattern>
+                            </defs>
+                            <rect x="10" y="5" width="260" height="50" fill="url(#halftone-dots)" />
+                            <!-- Trash Polka Slash Marks & Crosshair -->
+                            <line x1="18" y1="8" x2="262" y2="52" stroke="rgba(255, 42, 133, 0.35)" stroke-width="1.5" stroke-dasharray="6,4" />
+                            <circle cx="35" cy="22" r="8" stroke="rgba(226, 248, 53, 0.3)" stroke-width="1" fill="none" />
+                            <line x1="35" y1="10" x2="35" y2="34" stroke="rgba(226, 248, 53, 0.3)" stroke-width="1" />
+                            <line x1="23" y1="22" x2="47" y2="22" stroke="rgba(226, 248, 53, 0.3)" stroke-width="1" />
+                        </svg>
+                        <span class="zine-stamp-watermark">CONFIDENCIAL // BAFÃO // 100% EFÊMERO</span>
+                    </div>
+
+                    <!-- Cutout Scrap 1: Tagline / Malícia Popular -->
+                    <div class="zine-scrap scrap-tagline">
+                        <span class="tape-strip tape-left"></span>
+                        <span class="badge-box tagline-badge">⚡ Word-of-mouth street mischief</span>
+                    </div>
+
+                    <!-- Cutout Scrap 2: Cultural Manifesto / Tecnologia Travesti Latina -->
+                    <div class="zine-scrap scrap-cultural">
+                        <span class="tape-strip tape-right"></span>
+                        <span class="badge-box cultural-badge">🏳️‍⚧️ Travesti latina technology &amp; riot</span>
+                    </div>
+                </div>
+
+                <div class="lang-switch">
+                    <button class="lang-btn " onclick="setLanguage('pt')">PT</button>
+                    <button class="lang-btn active" onclick="setLanguage('en')">EN</button>
+                </div>
+            </div>
+
+            <!-- Token Section -->
+            <div class="token-group">
+                <label class="token-label" for="authToken">
+                    <span style="display:inline-flex; align-items:center;">Token / Password (optional):<span class="tip-trigger" tabindex="0" role="tooltip" aria-label="Authorization token required to inspect the vault and upload items on private instances.">?<span class="tip-bubble">Authorization token required to inspect the vault and upload items on private instances.</span></span></span>
+                    <span style="color:var(--acid-yellow);">{{PUBLIC_NOTICE}}</span>
+                </label>
+                <input type="password" id="authToken" class="token-input" placeholder="Leave blank to generate randomly or type custom key" spellcheck="false">
+            </div>
+        </header>
+
+        <!-- Navigation Tabs -->
+        <nav class="tabs">
+            <button class="tab-btn active" onclick="switchTab('uploadTab', this)">📁 File</button>
+            <button class="tab-btn" onclick="switchTab('urlTab', this)">🔗 Shorten URL</button>
+        </nav>
+
+        <!-- Content Area -->
+        <main class="content-body">
+            <!-- 1. File Upload Tab -->
+            <section id="uploadTab" class="tab-pane active">
+                <div id="dropzone" class="dropzone">
+                    <span class="dropzone-stamp" aria-hidden="true">CONFIDENCIAL // 100% EFÊMERO</span>
+                    <input type="file" id="fileInput" multiple style="display:none;">
+                    <span class="drop-icon">📦</span>
+                    <p class="drop-text" id="dropTitle">Spill the beans here.</p>
+                    <p class="drop-sub">or click to browse your scoops <span class="dymo-tape">MAX: {{MAX_SIZE_MB}} MB</span></p>
+                    <p id="selectedFileName" style="margin-top:14px; font-weight:700; color:var(--acid-yellow);"></p>
+                </div>
+
+                <details class="advanced-drawer" id="uploadAdvancedDrawer">
+                    <summary class="advanced-summary">⚙️ Advanced Options</summary>
+                    <div style="margin-top:14px;">
+                        <div class="options-grid">
+                            <label class="option-item">
+                                <input type="checkbox" id="optOneshot">
+                                <span class="option-label">🔥 Burn after reading / Desaquenda (destructs on 1st download)<span class="tip-trigger" tabindex="0" role="tooltip" aria-label="🏳️‍⚧️ In Pajubá: Desaquenda means to release or reveal. ⚡ Technical: The file evaporates permanently from the disk immediately after the first download.">?<span class="tip-bubble">🏳️‍⚧️ In Pajubá: Desaquenda means to release or reveal. ⚡ Technical: The file evaporates permanently from the disk immediately after the first download.</span></span></span>
+                            </label>
+                            <label class="option-item">
+                                <input type="checkbox" id="optSecret">
+                                <span class="option-label">🕵️ Aquendar / Cipher (16-char secret slug)<span class="tip-trigger" tabindex="0" role="tooltip" aria-label="🏳️‍⚧️ In Pajubá: Aquendar means to hide, conceal, or closely guard. ⚡ Technical: Generates a 16-character high-entropy secret URL slug, preventing brute-force enumeration attacks.">?<span class="tip-bubble">🏳️‍⚧️ In Pajubá: Aquendar means to hide, conceal, or closely guard. ⚡ Technical: Generates a 16-character high-entropy secret URL slug, preventing brute-force enumeration attacks.</span></span></span>
+                            </label>
+                            <label class="option-item">
+                                <input type="checkbox" id="optDoc" onchange="toggleThemeSelector()">
+                                <span class="option-label">📖 Bake Markdown as Web Page (Fuxico Doc)<span class="tip-trigger" tabindex="0" role="tooltip" aria-label="⚡ Technical: Bakes Markdown into static standalone HTML with Trava Zine and Depressive Academic skins (?acad=true).">?<span class="tip-bubble">⚡ Technical: Bakes Markdown into static standalone HTML with Trava Zine and Depressive Academic skins (?acad=true).</span></span></span>
+                            </label>
+                            <label class="option-item">
+                                <input type="checkbox" id="optGist">
+                                <span class="option-label">📦 Package as Gist (multi-file)<span class="tip-trigger" tabindex="0" role="tooltip" aria-label="Packages multiple files into a tabbed Gist with README preview and ZIP download.">?<span class="tip-bubble">Packages multiple files into a tabbed Gist with README preview and ZIP download.</span></span></span>
+                            </label>
+                        </div>
+
+                        <div id="uploadThemeRow" class="form-row" style="display:none;">
+                            <label class="form-label" for="optTheme" style="display:inline-flex; align-items:center;">🎨 Default Theme:<span class="tip-trigger" tabindex="0" role="tooltip" aria-label="⚡ Technical: Bakes Markdown into static standalone HTML with Trava Zine and Depressive Academic skins (?acad=true).">?<span class="tip-bubble">⚡ Technical: Bakes Markdown into static standalone HTML with Trava Zine and Depressive Academic skins (?acad=true).</span></span></label>
+                            <select id="optTheme" class="form-control">
+                                <option value="zine" selected>Zine (Punk / Trans / DIY)</option>
+                                <option value="acad">Acad (Minimalista / Acadêmico)</option>
+                            </select>
+                        </div>
+
+                        <div class="form-row">
+                            <label class="form-label" for="optExpires" style="display:inline-flex; align-items:center;">⌛ Gossip retention:<span class="tip-trigger" tabindex="0" role="tooltip" aria-label="Retention lifespan before the scoop expires and is automatically purged from the vault.">?<span class="tip-bubble">Retention lifespan before the scoop expires and is automatically purged from the vault.</span></span></label>
+                            <select id="optExpires" class="form-control">
+                                <option value="" selected>Until discovered (permanent)</option>
+                                <option value="1h">1 hour of hot tea</option>
+                                <option value="24">24 hours</option>
+                                <option value="7d">7 days</option>
+                                <option value="30d">30 days</option>
+                            </select>
+                        </div>
+
+                        <div class="form-row" style="margin-bottom:0;">
+                            <label class="form-label" for="optCustomName" style="display:inline-flex; align-items:center;">🏷️ Custom scoop alias (optional)<span class="tip-trigger" tabindex="0" role="tooltip" aria-label="Set a custom URL alias (e.g. fuxico.cc/my-scoop) instead of an auto-generated random slug.">?<span class="tip-bubble">Set a custom URL alias (e.g. fuxico.cc/my-scoop) instead of an auto-generated random slug.</span></span></label>
+                            <input type="text" id="optCustomName" class="form-control" placeholder="fofoca-exclusiva">
+                        </div>
+                    </div>
+                </details>
+
+                <button id="btnUpload" class="btn-action" onclick="handleFileUpload()">Spill the beans ⚡</button>
+
+                <div id="uploadResult" class="result-box">
+                    <p class="result-title">⚡ Link copied! Go out there and spread the scoop.</p>
+                    <div class="result-url-row">
+                        <input type="text" id="resultUrl" class="result-input" readonly>
+                        <button class="btn-copy" onclick="copyResultUrl()">Copy</button>
+                    </div>
+                </div>
+            </section>
+
+            <!-- 2. URL Shortener Tab -->
+            <section id="urlTab" class="tab-pane">
+                <div class="form-row">
+                    <label class="form-label" for="shortenUrl" style="display:inline-flex; align-items:center;">🌐 https://example.com/spicy-leak<span class="tip-trigger" tabindex="0" role="tooltip" aria-label="Paste any long web address to shorten and spread.">?<span class="tip-bubble">Paste any long web address to shorten and spread.</span></span></label>
+                    <input type="url" id="shortenUrl" class="form-control" placeholder="https://...">
+                </div>
+
+                <details class="advanced-drawer" id="urlAdvancedDrawer">
+                    <summary class="advanced-summary">⚙️ Advanced Options</summary>
+                    <div style="margin-top:14px;">
+                        <div class="form-row">
+                            <label class="form-label" for="urlCustomName" style="display:inline-flex; align-items:center;">🏷️ Custom scoop alias (optional)<span class="tip-trigger" tabindex="0" role="tooltip" aria-label="Set a custom URL alias (e.g. fuxico.cc/my-scoop) instead of an auto-generated random slug.">?<span class="tip-bubble">Set a custom URL alias (e.g. fuxico.cc/my-scoop) instead of an auto-generated random slug.</span></span></label>
+                            <input type="text" id="urlCustomName" class="form-control" placeholder="link-quente">
+                        </div>
+
+                        <div class="options-grid" style="margin-bottom:0;">
+                            <label class="option-item">
+                                <input type="checkbox" id="urlOneshot">
+                                <span class="option-label">🔥 Burn after reading / Desaquenda (destructs on 1st download)<span class="tip-trigger" tabindex="0" role="tooltip" aria-label="🏳️‍⚧️ In Pajubá: Desaquenda means to release or reveal. ⚡ Technical: The file evaporates permanently from the disk immediately after the first download.">?<span class="tip-bubble">🏳️‍⚧️ In Pajubá: Desaquenda means to release or reveal. ⚡ Technical: The file evaporates permanently from the disk immediately after the first download.</span></span></span>
+                            </label>
+                            <label class="option-item">
+                                <input type="checkbox" id="urlSecret">
+                                <span class="option-label">🕵️ Aquendar / Cipher (16-char secret slug)<span class="tip-trigger" tabindex="0" role="tooltip" aria-label="🏳️‍⚧️ In Pajubá: Aquendar means to hide, conceal, or closely guard. ⚡ Technical: Generates a 16-character high-entropy secret URL slug, preventing brute-force enumeration attacks.">?<span class="tip-bubble">🏳️‍⚧️ In Pajubá: Aquendar means to hide, conceal, or closely guard. ⚡ Technical: Generates a 16-character high-entropy secret URL slug, preventing brute-force enumeration attacks.</span></span></span>
+                            </label>
+                            <label class="option-item">
+                                <input type="checkbox" id="urlResenha">
+                                <span class="option-label">✂ Distill article at the edge (Resenha)<span class="tip-trigger" tabindex="0" role="tooltip" aria-label="Distills the editorial content of the link via the Resenha engine, stripping noise and ads, bundling images, and publishing as a sovereign Fuxico Doc.">?<span class="tip-bubble">Distills the editorial content of the link via the Resenha engine, stripping noise and ads, bundling images, and publishing as a sovereign Fuxico Doc.</span></span></span>
+                            </label>
+                        </div>
+                    </div>
+                </details>
+
+                <button id="btnShorten" class="btn-action" onclick="handleUrlShorten()">Shorten scoop ⚡</button>
+
+                <div id="shortenResult" class="result-box">
+                    <p class="result-title">⚡ Link copied! Go out there and spread the scoop.</p>
+                    <div class="result-url-row">
+                        <input type="text" id="shortenResultUrl" class="result-input" readonly>
+                        <button class="btn-copy" onclick="copyShortenUrl()">Copy</button>
+                    </div>
+                </div>
+            </section>
+
+        </main>
+        <div class="trans-stripe bottom" role="img" aria-label="Faixa do Orgulho Trans">
+            <div class="trans-stripe-line blue"></div>
+            <div class="trans-stripe-line pink"></div>
+            <div class="trans-stripe-line white"></div>
+            <div class="trans-stripe-line pink"></div>
+            <div class="trans-stripe-line blue"></div>
+        </div>
+    </div>
+
+    <footer class="footer">
+        <p style="margin-bottom: 8px;">Proudly produced by a <a href="https://en.wikipedia.org/wiki/Travesti_(gender_identity)" target="_blank" rel="noopener noreferrer" style="color:var(--electric-pink); font-weight:700;">travesti latina</a> :)</p>
+        <p><strong>FUXICO</strong> // <a href="https://codeberg.org/lumenpink/fuxico" target="_blank" rel="noopener noreferrer">Codeberg</a> // 100% 0x0.st &amp; rustypaste drop-in protocol</p>
+    </footer>
+
+    <script>
+        const I18N = {"app_name":"FUXICO","tagline":"Word-of-mouth street mischief","brand_sub":"Ephemeral send \u0026 short links","brand_sub_line1":"Ephemeral send","brand_sub_line2":"\u0026 short links","cultural_badge":"\ud83c\udff3\ufe0f\u200d\u26a7\ufe0f Travesti latina technology \u0026 riot","drop_idle":"Spill the beans here.","drop_sub":"or click to browse your scoops","drop_drag":"Let it go \u2014 we\u0027ll spread the word!","btn_upload":"Spill the beans \u26a1","btn_uploading":"Spreading the scoop...","tab_file":"File","tab_url":"Shorten URL","tab_dash":"Active Scoops","opt_burn":"Burn after reading \/ Desaquenda (destructs on 1st download)","opt_secret":"Aquendar \/ Cipher (16-char secret slug)","opt_resenha":"\u2702 Distill article at the edge (Resenha)","opt_doc":"Bake Markdown as Web Page (Fuxico Doc)","opt_expires":"Gossip retention:","exp_none":"Until discovered (permanent)","exp_1h":"1 hour of hot tea","exp_24h":"24 hours","exp_7d":"7 days","exp_30d":"30 days","custom_name_placeholder":"Custom scoop alias (optional)","url_placeholder":"https:\/\/example.com\/spicy-leak","btn_shorten":"Shorten scoop \u26a1","token_label":"Token \/ Password (optional):","token_placeholder":"Leave blank to generate randomly or type custom key","token_public":"Public mode active: anyone can spill the beans!","stat_files":"Live Files","stat_urls":"Spread Links","stat_bytes":"Gossip Weight","stat_views":"Total Snoops","dash_search":"Search scoop by slug or original name...","dash_filter_all":"Everything circulating","dash_filter_files":"Files only","dash_filter_urls":"URLs only","dash_filter_docs":"Markdown docs only","dash_filter_gists":"Gists only","dash_filter_gits":"Git repos only","dash_filter_all_users":"All fuxiqueiras","dash_filter_anon_user":"No owner \/ Anonymous","dash_date_from":"From date","dash_date_to":"To date","dash_clear_filters":"Clear filters","dash_btn_bulk_delete":"Delete Filtered","dash_bulk_confirm":"Are you sure you want to permanently delete all {count} items matching current filters? This action cannot be undone.","dash_bulk_success":"{count} items deleted successfully!","opt_gist":"Package as Gist (multi-file)","tip_gist":"Packages multiple files into a tabbed Gist with README preview and ZIP download.","tab_gist":"Gist","opt_git":"Ephemeral Git Repository","tip_git":"Creates a Git repository with Git HTTP Smart Protocol, clone, push, and static baking.","tab_git":"Git","dash_empty":"No scoops found in the vault.","dash_auth_required":"Provide an authorization token above to inspect vault records.","col_slug":"Slug \/ Gossip","col_type":"Type","col_size":"Size","col_exp":"Fate","col_views":"Snoops","col_actions":"Actions","act_copy":"Copy","act_view":"Peek","act_open":"Open","act_delete":"Burn","painel_title":"INTERNAL VAULT \/\/ SNOOP DASHBOARD","painel_login_title":"Restricted Area \/\/ Identify yourself, comrade","painel_login_desc":"Provide the master authorization token to unlock the file vault.","painel_login_btn":"Unlock Vault \u2794","painel_logout_btn":"Exit Vault \u2716","painel_back_home":"\u2190 Spill Scoop (Home)","dl_title":"Fuxico | Download the scoop","dl_subtitle":"Someone passed this scoop along to you.","dl_btn":"Download the scoop \ud83d\udce6","dl_warning_burn":"\u26a0\ufe0f Warning: once this download finishes, this file evaporates from the server.","err_404_title":"This gossip already expired","err_404_desc":"This gossip already expired (or the link was mistyped).","err_410_title":"Too late. Somebody already snooped through this package.","err_410_desc":"This was a burn-after-reading package and has already evaporated from the server.","back_home":"Back to home to spill something else","copy_success":"Link copied! Go out there and spread the scoop.","delete_confirm":"Are you sure you want to burn this scoop forever?","footer_credit_prefix":"Proudly produced by a","footer_travesti_text":"travesti latina","footer_travesti_link":"https:\/\/en.wikipedia.org\/wiki\/Travesti_(gender_identity)","tip_burn":"\ud83c\udff3\ufe0f\u200d\u26a7\ufe0f In Pajub\u00e1: Desaquenda means to release or reveal. \u26a1 Technical: The file evaporates permanently from the disk immediately after the first download.","tip_secret":"\ud83c\udff3\ufe0f\u200d\u26a7\ufe0f In Pajub\u00e1: Aquendar means to hide, conceal, or closely guard. \u26a1 Technical: Generates a 16-character high-entropy secret URL slug, preventing brute-force enumeration attacks.","tip_resenha":"Distills the editorial content of the link via the Resenha engine, stripping noise and ads, bundling images, and publishing as a sovereign Fuxico Doc.","tip_doc":"\u26a1 Technical: Bakes Markdown into static standalone HTML with Trava Zine and Depressive Academic skins (?acad=true).","tip_expires":"Retention lifespan before the scoop expires and is automatically purged from the vault.","tip_custom_name":"Set a custom URL alias (e.g. fuxico.cc\/my-scoop) instead of an auto-generated random slug.","tip_token":"Authorization token required to inspect the vault and upload items on private instances.","tip_shorten_url":"Paste any long web address to shorten and spread.","tab_fuxiqueiras":"Snoopers \u0026 Tokens","tab_fofocas":"Scoops \u0026 Files","role_admin":"Chief Snooper (Admin)","role_member":"Snooper (Member)","col_author":"Author","author_anon":"Anonymous \/ Master","btn_new_user":"+ New Snooper","users_title":"Manage Snoopers \u0026 Access Tokens","users_empty":"No snoopers registered yet.","col_username":"Snooper","col_token":"Token","col_role":"Role","col_created":"Registered At","act_regen_token":"Regen Token","regen_confirm":"Regenerate this snooper token? The previous token will immediately stop working.","delete_user_confirm":"Are you sure you want to remove this snooper? Their scoops will remain in the vault as anonymous.","modal_new_user_title":"Register New Snooper","username_label":"Snooper Nickname:","username_placeholder":"e.g. spicy_snooper","role_label":"Role in Fuxico:","btn_create_user":"Issue Token \u26a1","user_created_success":"Snooper registered successfully! Copy access token:","regen_prompt":"Enter new token\/password for this snooper (or leave blank to generate randomly):","act_edit_params":"Edit","modal_edit_params_title":"Edit Fuxico Parameters","label_orig_name":"File Name \/ Title:","label_target_url":"Target URL:","label_expires":"Expiration Deadline:","opt_exp_keep":"Keep current","opt_exp_never":"No expiration (Permanent)","opt_exp_1h":"+1 Hour","opt_exp_24h":"+24 Hours","opt_exp_7d":"+7 Days","opt_exp_30d":"+30 Days","label_max_downloads":"Max Downloads (empty for unlimited):","label_is_oneshot":"Burn on read (delete immediately after 1st access)","label_hash":"SHA-256 Checksum:","btn_recalc_hash":"Recalculate Hash","btn_save_params":"Save Parameters \u26a1","params_saved_success":"Parameters updated successfully!","label_item_type":"Display Format:","opt_type_keep":"Keep current","opt_type_file":"Raw file (Direct download)","opt_type_doc":"Rendered document (Markdown with Joaju)","label_rebake_diagrams":"Re-bake HTML \u0026 Joaju diagrams","advanced_options_title":"Advanced Options","label_default_theme":"Default Theme:","opt_theme_keep":"Keep current"};
+        const IS_PUBLIC_MODE = {{IS_PUBLIC_MODE}};
+
+        function t(k) { return I18N[k] || k; }
+
+        function setLanguage(lang) {
+            const url = new URL(window.location.href);
+            url.searchParams.set('lang', lang);
+            window.location.href = url.toString();
+        }
+
+        // Token management via localStorage
+        const tokenInput = document.getElementById('authToken');
+        const savedToken = localStorage.getItem('fuxico_token') || localStorage.getItem('pico_auth_token');
+        if (savedToken) {
+            tokenInput.value = savedToken;
+        }
+
+        tokenInput.addEventListener('input', () => {
+            const val = tokenInput.value.trim();
+            localStorage.setItem('fuxico_token', val);
+        });
+
+        // Tab Switching
+        function switchTab(tabId, btn) {
+            document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
+            document.querySelectorAll('.tab-pane').forEach(p => p.classList.remove('active'));
+            btn.classList.add('active');
+            const target = document.getElementById(tabId);
+            if (target) target.classList.add('active');
+        }
+
+        // Deep linking to tabs via query param or hash
+        const urlTabParam = (new URLSearchParams(window.location.search)).get('tab') || window.location.hash.replace('#', '');
+        if (urlTabParam === 'url' || urlTabParam === 'urlTab') {
+            const urlBtn = document.querySelectorAll('.tab-btn')[1];
+            if (urlBtn) switchTab('urlTab', urlBtn);
+        }
+
+        // File Drag & Drop
+        const dropzone = document.getElementById('dropzone');
+        const fileInput = document.getElementById('fileInput');
+        const dropTitle = document.getElementById('dropTitle');
+        let selectedFiles = [];
+
+        dropzone.addEventListener('click', () => fileInput.click());
+
+        fileInput.addEventListener('change', (e) => {
+            if (e.target.files.length > 0) {
+                selectFiles(Array.from(e.target.files));
+            }
+        });
+
+        dropzone.addEventListener('dragover', (e) => {
+            e.preventDefault();
+            dropzone.classList.add('dragover');
+            dropTitle.innerText = t('drop_drag');
+        });
+
+        dropzone.addEventListener('dragleave', () => {
+            dropzone.classList.remove('dragover');
+            dropTitle.innerText = t('drop_idle');
+        });
+
+        dropzone.addEventListener('drop', (e) => {
+            e.preventDefault();
+            dropzone.classList.remove('dragover');
+            dropTitle.innerText = t('drop_idle');
+            if (e.dataTransfer.files.length > 0) {
+                selectFiles(Array.from(e.dataTransfer.files));
+            }
+        });
+
+        function toggleThemeSelector() {
+            const optDoc = document.getElementById('optDoc');
+            const themeRow = document.getElementById('uploadThemeRow');
+            if (themeRow && optDoc) {
+                themeRow.style.display = optDoc.checked ? 'block' : 'none';
+            }
+        }
+
+        function selectFiles(files) {
+            selectedFiles = files;
+            if (files.length === 1) {
+                const file = files[0];
+                document.getElementById('selectedFileName').innerText = '📎 ' + file.name + ' (' + (file.size / 1024).toFixed(1) + ' KB)';
+                if (file.name.endsWith('.md') || file.name.endsWith('.markdown')) {
+                    const optDoc = document.getElementById('optDoc');
+                    if (optDoc) {
+                        optDoc.checked = true;
+                        toggleThemeSelector();
+                    }
+                }
+            } else if (files.length > 1) {
+                const totalBytes = files.reduce((acc, f) => acc + f.size, 0);
+                document.getElementById('selectedFileName').innerText = '📦 ' + files.length + ' arquivos selecionados (' + (totalBytes / 1024).toFixed(1) + ' KB)';
+                const optGist = document.getElementById('optGist');
+                if (optGist) optGist.checked = true;
+            }
+        }
+
+        // File Upload
+        async function handleFileUpload() {
+            if (selectedFiles.length === 0) {
+                alert(t('drop_idle'));
+                return;
+            }
+
+            const btn = document.getElementById('btnUpload');
+            btn.disabled = true;
+            btn.innerText = t('btn_uploading');
+
+            const isGist = selectedFiles.length > 1 || (document.getElementById('optGist') && document.getElementById('optGist').checked);
+            const fd = new FormData();
+
+            if (isGist) {
+                for (let i = 0; i < selectedFiles.length; i++) {
+                    fd.append('files[]', selectedFiles[i]);
+                }
+                fd.append('type', 'gist');
+            } else {
+                fd.append('file', selectedFiles[0]);
+            }
+
+            const expires = document.getElementById('optExpires').value;
+            if (expires) fd.append('expires', expires);
+
+            if (document.getElementById('optOneshot').checked) fd.append('oneshot', 'true');
+            if (document.getElementById('optSecret').checked) fd.append('secret', 'true');
+            if (document.getElementById('optDoc').checked) {
+                fd.append('doc', 'true');
+                const optTheme = document.getElementById('optTheme');
+                if (optTheme && optTheme.value) fd.append('theme', optTheme.value);
+            }
+
+            const customName = document.getElementById('optCustomName').value.trim();
+            if (customName) fd.append('customName', customName);
+
+            const headers = {};
+            const token = tokenInput.value.trim();
+            if (token) headers['Authorization'] = 'Bearer ' + token;
+
+            try {
+                const res = await fetch('/', { method: 'POST', body: fd, headers });
+                const text = await res.text();
+                if (res.ok) {
+                    const url = text.trim();
+                    document.getElementById('resultUrl').value = url;
+                    document.getElementById('uploadResult').classList.add('open');
+                } else {
+                    alert('Erro no envio: ' + text);
+                }
+            } catch (err) {
+                alert('Falha na rede: ' + err.message);
+            } finally {
+                btn.disabled = false;
+                btn.innerText = t('btn_upload');
+            }
+        }
+
+        // URL Shortening
+        async function handleUrlShorten() {
+            const url = document.getElementById('shortenUrl').value.trim();
+            if (!url) {
+                alert('Informe uma URL válida.');
+                return;
+            }
+
+            const btn = document.getElementById('btnShorten');
+            btn.disabled = true;
+
+            const fd = new FormData();
+            fd.append('shorten', url);
+
+            if (document.getElementById('urlOneshot').checked) fd.append('oneshot', 'true');
+            if (document.getElementById('urlSecret').checked) fd.append('secret', 'true');
+            if (document.getElementById('urlResenha')?.checked) fd.append('resenha', 'true');
+
+            const customName = document.getElementById('urlCustomName').value.trim();
+            if (customName) fd.append('customName', customName);
+
+            const headers = {};
+            const token = tokenInput.value.trim();
+            if (token) headers['Authorization'] = 'Bearer ' + token;
+
+            try {
+                const res = await fetch('/', { method: 'POST', body: fd, headers });
+                const text = await res.text();
+                if (res.ok) {
+                    const shortUrl = text.trim();
+                    document.getElementById('shortenResultUrl').value = shortUrl;
+                    document.getElementById('shortenResult').classList.add('open');
+                } else {
+                    alert('Erro ao encurtar: ' + text);
+                }
+            } catch (err) {
+                alert('Falha na rede: ' + err.message);
+            } finally {
+                btn.disabled = false;
+            }
+        }
+
+        function copyResultUrl() {
+            const val = document.getElementById('resultUrl').value;
+            navigator.clipboard.writeText(val).then(() => alert(t('copy_success')));
+        }
+
+        function copyShortenUrl() {
+            const val = document.getElementById('shortenResultUrl').value;
+            navigator.clipboard.writeText(val).then(() => alert(t('copy_success')));
+        }
+
+        function copyText(str) {
+            navigator.clipboard.writeText(str).then(() => alert(t('copy_success')));
+        }
+
+        function escapeHtml(str) {
+            if (!str) return '';
+            return str.replace(/[&<>'"]/g, tag => ({
+                '&': '&amp;',
+                '<': '&lt;',
+                '>': '&gt;',
+                "'": '&#39;',
+                '"': '&quot;'
+            }[tag] || tag));
+        }
+    </script>
+</body>
+</html>
