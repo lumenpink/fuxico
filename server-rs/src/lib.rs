@@ -236,6 +236,14 @@ async fn raiz_any(
     plain(StatusCode::METHOD_NOT_ALLOWED, "Method Not Allowed\n")
 }
 
+/// Aceite de ficha mestre, espelho do `Config::isAuthorized` do PHP.
+/// Fail-closed (#84): sem nenhuma ficha configurada, nenhuma ficha
+/// autentica; com fichas, só as que conferem. O modo público do PHP
+/// (`FUXICO_PUBLIC_MODE`) é outra chave e não passa por aqui.
+fn ficha_aceita(fichas: &[String], token: &str) -> bool {
+    !token.is_empty() && fichas.iter().any(|t| t == token)
+}
+
 /// `GET /list` sem ficha válida: o 401 exato do PHP (`App::handleList`),
 /// incluindo os escapes `\uXXXX` do `json_encode` padrão.
 const LIST_401_BODY: &str = "{\"error\":\"Unauthorized\",\"message\":\"Ficha ou token de acesso inv\\u00e1lido ou ausente. Forne\\u00e7a o token via Authorization: Bearer <token> ou use a flag -t no fux.\"}";
@@ -265,13 +273,7 @@ async fn list_any(
                 .unwrap_or(t)
         })
         .unwrap_or_default();
-    // Paridade com o `Config::isAuthorized` do PHP: sem nenhuma ficha
-    // configurada, qualquer ficha apresentada é aceita como mestre; com
-    // fichas configuradas, só as que conferem. (Comportamento registrado
-    // como observação no PR do #76 — no porto, espelha-se; não se corrige
-    // o PHP por conta própria.)
-    let aceita = !token.is_empty()
-        && (st.cfg.auth_tokens.is_empty() || st.cfg.auth_tokens.iter().any(|t| t == &token));
+    let aceita = ficha_aceita(&st.cfg.auth_tokens, &token);
     if aceita {
         // Estado vazio: a lista autenticada do PHP é `[]`. Com itens no
         // banco, a listagem de verdade é a fatia do #77.
@@ -397,6 +399,19 @@ mod tests {
         let mut q2 = HashMap::new();
         q2.insert("lang".to_string(), "en".to_string());
         assert_eq!(detect_lang(&q2, &h, &cfg()), Lang::En);
+    }
+
+    #[test]
+    fn ficha_sem_configuracao_nao_autentica() {
+        // #84 (fail-closed): lista vazia não aceita ficha nenhuma.
+        let nenhuma: Vec<String> = vec![];
+        assert!(!ficha_aceita(&nenhuma, "qualquer-ficha"));
+        assert!(!ficha_aceita(&nenhuma, ""));
+        // Com fichas configuradas, só as que conferem.
+        let fichas = vec!["ficha-certa".to_string()];
+        assert!(ficha_aceita(&fichas, "ficha-certa"));
+        assert!(!ficha_aceita(&fichas, "ficha-errada"));
+        assert!(!ficha_aceita(&fichas, ""));
     }
 
     #[test]

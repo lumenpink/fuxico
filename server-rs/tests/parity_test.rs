@@ -121,6 +121,7 @@ fn paridade_fatia_1_com_o_php_real() {
                 server_php.join("index.php").to_str().unwrap(),
             ])
             .env("FUXICO_DATA_DIR", &dados)
+            .env("FUXICO_AUTH_TOKENS", "ficha-paridade")
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
@@ -132,6 +133,7 @@ fn paridade_fatia_1_com_o_php_real() {
     let _rs = Guarda(
         Command::new(env!("CARGO_BIN_EXE_fuxico-server-rs"))
             .env("FUXICO_RS_ADDR", format!("127.0.0.1:{porta_rs}"))
+            .env("FUXICO_AUTH_TOKENS", "ficha-paridade")
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
@@ -147,9 +149,11 @@ fn paridade_fatia_1_com_o_php_real() {
         ("raiz html (en)", "GET / HTTP/1.1\r\nHost: paridade.local\r\nAccept: text/html\r\nConnection: close\r\n\r\n".into()),
         ("raiz html (pt)", "GET / HTTP/1.1\r\nHost: paridade.local\r\nAccept: text/html\r\nAccept-Language: pt-BR,pt;q=0.9\r\nConnection: close\r\n\r\n".into()),
         ("list sem ficha", "GET /list HTTP/1.1\r\nHost: paridade.local\r\nConnection: close\r\n\r\n".into()),
-        // Sem FUXICO_AUTH_TOKENS configurado, o PHP aceita qualquer ficha
-        // apresentada (Config::isAuthorized) e a lista vazia é [].
-        ("list com ficha (sem tokens configurados)", "GET /list HTTP/1.1\r\nHost: paridade.local\r\nAuthorization: Bearer qualquer-ficha\r\nConnection: close\r\n\r\n".into()),
+        // #84 (fail-closed): com FUXICO_AUTH_TOKENS configurado nos dois
+        // servidores, ficha errada recebe o mesmo 401 do PHP e do RS...
+        ("list com ficha errada", "GET /list HTTP/1.1\r\nHost: paridade.local\r\nAuthorization: Bearer qualquer-ficha\r\nConnection: close\r\n\r\n".into()),
+        // ...e a ficha configurada e aceita nos dois, com a lista vazia [].
+        ("list com ficha configurada", "GET /list HTTP/1.1\r\nHost: paridade.local\r\nAuthorization: Bearer ficha-paridade\r\nConnection: close\r\n\r\n".into()),
         ("item 404 texto", "GET /slug-que-nao-existe HTTP/1.1\r\nHost: paridade.local\r\nAccept: text/plain\r\nConnection: close\r\n\r\n".into()),
         ("item 404 html (en)", "GET /slug-que-nao-existe HTTP/1.1\r\nHost: paridade.local\r\nAccept: text/html\r\nConnection: close\r\n\r\n".into()),
         ("item 404 html (pt)", "GET /slug-que-nao-existe HTTP/1.1\r\nHost: paridade.local\r\nAccept: text/html\r\nAccept-Language: pt-BR\r\nConnection: close\r\n\r\n".into()),

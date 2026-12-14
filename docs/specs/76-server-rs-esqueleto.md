@@ -25,7 +25,7 @@ real (ver `server-rs/tests/parity_test.rs`):
 | `GET /` (Accept sem `text/html`) | banner de texto do PHP, com a URL base derivada do Host como o PHP faz |
 | `GET /` (Accept com `text/html`) | a Web UI (`Views::renderWebUI`) byte a byte, em pt e en, com modo público e tamanho máximo vindos da configuração |
 | `GET /list` sem ficha | 401 com o JSON exato do PHP |
-| `GET /list` com ficha aceita | `[]` (estado vazio), como o PHP — a aceitação espelha o `Config::isAuthorized`: sem fichas configuradas, qualquer ficha apresentada vale como mestre; com fichas, só as que conferem. Comportamento herdado do PHP, registrado como observação no PR; a listagem com itens é o #77 |
+| `GET /list` com ficha aceita | `[]` (estado vazio), como o PHP — a aceitação espelha o `Config::isAuthorized`. **Atualização (#84, 2026-12-14):** o comportamento herdado descrito originalmente aqui (sem fichas configuradas, qualquer ficha valia como mestre) era um fail-open e foi corrigido nas duas stacks: lista vazia não autentica ninguém. Ver `docs/specs/84-auth-fail-closed.md`. A listagem com itens é o #77 |
 | `GET /<slug inexistente>` | 404 texto ou página HTML de erro, idênticos ao PHP |
 | `GET /og/<slug inexistente>` | 404 de texto exato do PHP |
 | método fora de GET/POST na raiz | 405 `Method Not Allowed` |
