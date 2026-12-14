@@ -9,8 +9,8 @@ declare(strict_types=1);
  * │  100% compatible with 0x0.st and rustypaste protocols      │
  * └─────────────────────────────────────────────────────────────┘
  *
- * Version: 0.3.0-dev.137+20261121.bf1f1a6+5597479
- * Built:   2026-12-14 04:38:19 UTC
+ * Version: 0.3.0-dev.137+20261121.bf1f1a6+09e7601
+ * Built:   2026-12-14 07:03:13 UTC
  * License: GPL-3.0-or-later
  * Source:  https://codeberg.org/lumenpink/fuxico
  *
@@ -53,8 +53,8 @@ namespace {
 
     if (!defined('FUXICO_COMPILED')) {
         define('FUXICO_COMPILED', true);
-        define('FUXICO_VERSION', '0.3.0-dev.137+20261121.bf1f1a6+5597479');
-        define('FUXICO_BUILD_DATE', '2026-12-14 04:38:19 UTC');
+        define('FUXICO_VERSION', '0.3.0-dev.137+20261121.bf1f1a6+09e7601');
+        define('FUXICO_BUILD_DATE', '2026-12-14 07:03:13 UTC');
     }
 }
 
