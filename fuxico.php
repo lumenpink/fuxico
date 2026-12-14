@@ -10,7 +10,7 @@ declare(strict_types=1);
  * └─────────────────────────────────────────────────────────────┘
  *
  * Version: 0.3.0-dev.137+20261121.bf1f1a6
- * Built:   2026-12-14 18:53:16 UTC
+ * Built:   2026-12-14 19:06:19 UTC
  * License: GPL-3.0-or-later
  * Source:  https://codeberg.org/lumenpink/fuxico
  *
@@ -54,7 +54,7 @@ namespace {
     if (!defined('FUXICO_COMPILED')) {
         define('FUXICO_COMPILED', true);
         define('FUXICO_VERSION', '0.3.0-dev.137+20261121.bf1f1a6');
-        define('FUXICO_BUILD_DATE', '2026-12-14 18:53:16 UTC');
+        define('FUXICO_BUILD_DATE', '2026-12-14 19:06:19 UTC');
     }
 }
 
@@ -139,10 +139,10 @@ class Config
 
     public function isAuthorized(?string $token): bool
     {
-        if (empty($this->authTokens)) {
-            return true;
-        }
-
+        // Fail-closed (#84): sem fichas mestres configuradas, nenhuma
+        // ficha autentica. O modo público é outra chave ($publicMode) e
+        // não passa por aqui — o que é público por desenho continua
+        // público pelas regras dele, nunca por aceitar ficha qualquer.
         if ($token === null || trim($token) === '') {
             return false;
         }
