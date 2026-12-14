@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 set -eo pipefail
-ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 WORKFLOW="${ROOT_DIR}/.forgejo/workflows/ci.yml"
 DELIVERY="${ROOT_DIR}/.gost/delivery.toml"
 

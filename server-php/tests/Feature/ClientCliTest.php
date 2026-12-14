@@ -77,10 +77,11 @@ $testEnv = new class
 };
 
 beforeAll(function () use ($testEnv) {
-    $rootDir = dirname(__DIR__, 2);
-    $distFile = $rootDir.'/dist/fuxico.php';
+    $serverDir = dirname(__DIR__, 2);
+    $rootDir = dirname(__DIR__, 3);
+    $distFile = $serverDir.'/dist/fuxico.php';
     if (! file_exists($distFile)) {
-        exec("php {$rootDir}/compile.php --quiet");
+        exec("php {$serverDir}/compile.php --quiet");
     }
 
     $testEnv->bashBin = $rootDir.'/bin/fux';

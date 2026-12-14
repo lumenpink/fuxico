@@ -191,10 +191,10 @@ docs_url = "https://kollontai.2lp.in/2.2.0/rules/KOLLONTAI-009"
 name = "DOCKERFILE-NON-ROOT-USER"
 scope = "project"
 script = '''
-if gost.file_exists("Dockerfile") then
-    local content = gost.read_file("Dockerfile") or ""
+if gost.file_exists("server-php/Dockerfile") then
+    local content = gost.read_file("server-php/Dockerfile") or ""
     if not (content:match("USER%s+1000:1000") or content:match("USER%s+1000") or content:match("user:%s*\"1000:1000\"")) then
-        return false, "ERR_DOCKERFILE_NON_ROOT_MISSING", { file = "Dockerfile" }
+        return false, "ERR_DOCKERFILE_NON_ROOT_MISSING", { file = "server-php/Dockerfile" }
     end
 end
 return true

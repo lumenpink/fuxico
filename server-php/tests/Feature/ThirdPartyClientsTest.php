@@ -91,12 +91,13 @@ $thirdPartyEnv = new class
 };
 
 beforeAll(function () use ($thirdPartyEnv) {
-    $rootDir = dirname(__DIR__, 2);
-    $distFile = $rootDir.'/dist/fuxico.php';
+    $serverDir = dirname(__DIR__, 2);
+    $rootDir = dirname(__DIR__, 3);
+    $distFile = $serverDir.'/dist/fuxico.php';
 
     // Compile distribution artifact if missing
     if (! file_exists($distFile)) {
-        exec("php {$rootDir}/compile.php --quiet");
+        exec("php {$serverDir}/compile.php --quiet");
     }
 
     $thirdPartyEnv->tempDir = sys_get_temp_dir().'/fuxico_thirdparty_suite_'.uniqid();

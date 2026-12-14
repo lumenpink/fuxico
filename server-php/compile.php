@@ -39,6 +39,10 @@ $distDir = $rootDir.'/dist';
 
 // 1. Read Version & Git info
 $versionFile = $rootDir.'/VERSION';
+if (! file_exists($versionFile)) {
+    // Monorepo (server-php/): o VERSION canônico fica na raiz do repo.
+    $versionFile = dirname($rootDir).'/VERSION';
+}
 $version = file_exists($versionFile) ? trim((string) file_get_contents($versionFile)) : '0.1.0-dev';
 
 $gitHash = '';

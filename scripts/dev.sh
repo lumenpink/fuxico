@@ -8,6 +8,7 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+PHP_DIR="${ROOT_DIR}/server-php"
 HOST="${HOST:-127.0.0.1}"
 PORT="${PORT:-8080}"
 export FUXICO_PUBLIC_MODE="${FUXICO_PUBLIC_MODE:-true}"
@@ -32,7 +33,7 @@ echo ""
 
 # 1. Initial compilation
 echo -e "${CYAN}📦 Running initial bundle compilation...${NC}"
-if php "${ROOT_DIR}/compile.php" --quiet; then
+if php "${PHP_DIR}/compile.php" --quiet; then
     echo -e "${GREEN}✅ Initial compilation complete!${NC}"
 else
     echo -e "${RED}❌ Initial compilation failed! Please fix syntax errors.${NC}"
@@ -42,7 +43,7 @@ echo ""
 
 # 2. Start PHP built-in web server in background
 echo -e "${GREEN}🚀 Starting PHP built-in server on http://${HOST}:${PORT}...${NC}"
-php -S "${HOST}:${PORT}" "${ROOT_DIR}/fuxico.php" &
+php -S "${HOST}:${PORT}" "${PHP_DIR}/fuxico.php" &
 SERVER_PID=$!
 
 cleanup() {
@@ -67,7 +68,7 @@ recompile() {
 
     local output
     local exit_code=0
-    output="$(php "${ROOT_DIR}/compile.php" 2>&1)" || exit_code=$?
+    output="$(php "${PHP_DIR}/compile.php" 2>&1)" || exit_code=$?
 
     if [[ ${exit_code} -eq 0 ]]; then
         local size_kb
@@ -85,7 +86,7 @@ if command -v inotifywait >/dev/null 2>&1; then
     echo -e "${GREEN}🔍 Watching changes using inotifywait...${NC}"
     echo ""
     while true; do
-        if CHANGED="$(inotifywait -t 2 -r -q -e close_write,modify,attrib,create,delete,move --format '%w%f' "${ROOT_DIR}/src" "${ROOT_DIR}/compile.php" 2>/dev/null)"; then
+        if CHANGED="$(inotifywait -t 2 -r -q -e close_write,modify,attrib,create,delete,move --format '%w%f' "${PHP_DIR}/src" "${PHP_DIR}/compile.php" 2>/dev/null)"; then
             # Debounce quick consecutive edits
             sleep 0.15
             if [[ -n "${CHANGED}" ]]; then
@@ -99,7 +100,7 @@ else
     LAST_HASH=""
     while true; do
         sleep 1
-        CURRENT_HASH="$(find "${ROOT_DIR}/src" "${ROOT_DIR}/compile.php" -type f -exec stat -c '%Y %n' {} + 2>/dev/null | sha256sum | awk '{print $1}')"
+        CURRENT_HASH="$(find "${PHP_DIR}/src" "${PHP_DIR}/compile.php" -type f -exec stat -c '%Y %n' {} + 2>/dev/null | sha256sum | awk '{print $1}')"
         if [[ -n "${LAST_HASH}" ]] && [[ "${CURRENT_HASH}" != "${LAST_HASH}" ]]; then
             recompile "src/"
         fi

@@ -7,7 +7,11 @@ declare(strict_types=1);
  * Compiles docs/*.md into dual-skin Zine/Acad standalone HTML pages under site/docs/.
  */
 
-require_once __DIR__.'/../vendor/autoload.php';
+$autoload = __DIR__.'/../server-php/vendor/autoload.php';
+if (! file_exists($autoload)) {
+    $autoload = __DIR__.'/../vendor/autoload.php';
+}
+require_once $autoload;
 
 use Fuxico\MarkdownRenderer;
 

@@ -25,10 +25,10 @@ WORKDIR /app
 # Planilha compartilhada (spec 67): o render usa o binario joaju-planilhas
 # (release da crate na Gambi) no PATH ou em FUXICO_PLANILHA_BIN. Sem ele,
 # a pagina degrada para o pre-download; o download nao depende dele.
-COPY --chown=1000:1000 src/ /app/src/
+COPY --chown=1000:1000 server-php/src/ /app/src/
 COPY --chown=1000:1000 bin/ /app/bin/
-COPY --chown=1000:1000 index.php /app/index.php
-COPY --chown=1000:1000 Caddyfile /etc/caddy/Caddyfile
+COPY --chown=1000:1000 server-php/index.php /app/index.php
+COPY --chown=1000:1000 server-php/Caddyfile /etc/caddy/Caddyfile
 
 USER 1000:1000
 

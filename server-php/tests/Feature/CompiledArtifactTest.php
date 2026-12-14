@@ -173,7 +173,7 @@ test('compiled standalone fuxico.php handles HTTP requests via php built-in serv
 });
 
 test('scripts/build_bundles.sh produces full distribution suite with valid sha256 checksums', function () {
-    $rootDir = dirname(__DIR__, 2);
+    $rootDir = dirname(__DIR__, 3);
     $script = $rootDir.'/scripts/build_bundles.sh';
 
     $output = [];
@@ -200,7 +200,7 @@ test('scripts/build_bundles.sh produces full distribution suite with valid sha25
 })->skip(fn () => trim((string) shell_exec('which cargo 2>/dev/null')) === '', 'Cargo not available in this environment');
 
 test('scripts/build_clients.sh compiles native rust client standalone binary and checksums', function () {
-    $rootDir = dirname(__DIR__, 2);
+    $rootDir = dirname(__DIR__, 3);
     $script = $rootDir.'/scripts/build_clients.sh';
 
     $output = [];

@@ -20,6 +20,9 @@ jobs:
   # ─────────────────────────────────────────────────────────────────────────────
   test:
     name: "PHP 8.4 — Tests & Lint"
+    defaults:
+      run:
+        working-directory: server-php
     runs-on: ubuntu-latest
     container:
       image: gambi.2lp.in/lumen/gost-ci-php:latest
@@ -35,9 +38,9 @@ jobs:
         uses: https://github.com/actions/cache@v4
         with:
           path: |
-            vendor
-            .psalm-cache
-          key: vendor-php8.4-${{ hashFiles('composer.lock') }}
+            server-php/vendor
+            server-php/.psalm-cache
+          key: vendor-php8.4-${{ hashFiles('server-php/composer.lock') }}
           restore-keys: |
             vendor-php8.4-
 
@@ -58,6 +61,7 @@ jobs:
 
       # ── Fetch External Clients ──────────────────────────────────────────────
       - name: "Fetch Latest External Clients (rustypaste & 0x0.st)"
+        working-directory: ${{ github.workspace }}
         run: ./scripts/fetch_external_clients.sh bin/.clients
 
       # ── PEST Tests + Coverage ───────────────────────────────────────────────
@@ -74,14 +78,17 @@ jobs:
       # ── Step Summary ────────────────────────────────────────────────────────
       - name: "Publish Test Summary"
         if: always()
+        working-directory: ${{ github.workspace }}
         run: php scripts/generate_ci_summary.php --step-summary
 
       # ── Audit Sovereign CD Workflow ─────────────────────────────────────────
       - name: "Audit Autonomous CD Workflow"
-        run: bash tests/audit_cd_workflow.sh
+        working-directory: ${{ github.workspace }}
+        run: bash server-php/tests/audit_cd_workflow.sh
 
       # ── Verify & Deploy Documentation Site + Reports to Pages ───────────────
       - name: "Verify Site Integrity"
+        working-directory: ${{ github.workspace }}
         run: ./bin/verify-site.sh
 
       - name: "Deploy Documentation Site & Reports to Pages"
@@ -89,10 +96,11 @@ jobs:
         continue-on-error: true
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        working-directory: ${{ github.workspace }}
         run: |
           php scripts/generate_ci_summary.php --build-pages || true
           ./scripts/build_bundles.sh || true
-          cp -r dist/* site/ 2>/dev/null || true
+          cp -r server-php/dist/* site/ 2>/dev/null || true
 
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
@@ -124,6 +132,9 @@ jobs:
   # ─────────────────────────────────────────────────────────────────────────────
   psalm:
     name: "Psalm — Static Security Analysis"
+    defaults:
+      run:
+        working-directory: server-php
     runs-on: ubuntu-latest
     container:
       image: gambi.2lp.in/lumen/gost-ci-php:latest
@@ -140,9 +151,9 @@ jobs:
         uses: https://github.com/actions/cache@v4
         with:
           path: |
-            vendor
-            .psalm-cache
-          key: vendor-php8.4-${{ hashFiles('composer.lock') }}
+            server-php/vendor
+            server-php/.psalm-cache
+          key: vendor-php8.4-${{ hashFiles('server-php/composer.lock') }}
           restore-keys: |
             vendor-php8.4-
 
@@ -163,6 +174,7 @@ jobs:
 
       - name: "Publish Psalm Summary"
         if: always()
+        working-directory: ${{ github.workspace }}
         run: php scripts/generate_ci_summary.php --step-summary
 
   # ─────────────────────────────────────────────────────────────────────────────
@@ -170,6 +182,9 @@ jobs:
   # ─────────────────────────────────────────────────────────────────────────────
   security-audit:
     name: "Security Auditing (PHP)"
+    defaults:
+      run:
+        working-directory: server-php
     runs-on: ubuntu-latest
     container:
       image: gambi.2lp.in/lumen/gost-ci-php:latest
@@ -182,8 +197,8 @@ jobs:
       - name: "Cache vendor"
         uses: https://github.com/actions/cache@v4
         with:
-          path: vendor
-          key: vendor-php8.4-${{ hashFiles('composer.lock') }}
+          path: server-php/vendor
+          key: vendor-php8.4-${{ hashFiles('server-php/composer.lock') }}
 
       - name: "Install Composer dependencies"
         run: composer install --no-interaction --prefer-dist --no-progress
@@ -294,9 +309,9 @@ jobs:
 
           # Compile portable server bundle if PHP is available
           if which php >/dev/null 2>&1; then
-            php compile.php --check || true
-            if [ -f dist/fuxico.php ]; then
-              cp dist/fuxico.php site/fuxico.php
+            php server-php/compile.php --check || true
+            if [ -f server-php/dist/fuxico.php ]; then
+              cp server-php/dist/fuxico.php site/fuxico.php
             fi
             php scripts/build_docs.php || true
           fi
@@ -467,7 +482,7 @@ jobs:
         uses: docker/build-push-action@v5
         with:
           context: .
-          file: Dockerfile
+          file: server-php/Dockerfile
           push: ${{ steps.check-creds.outputs.has_creds == 'true' }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}

@@ -248,12 +248,12 @@ build_and_publish_image() {
 # 3. Execute requested target(s)
 if [[ "${TARGET_MODE}" == "prod" || "${TARGET_MODE}" == "all" ]]; then
     PROD_IMG="${IMAGE_NAME:-${DOCKER_IMAGE:-$DEFAULT_PROD_IMAGE}}"
-    build_and_publish_image "${PROD_IMG}" "${REPO_ROOT}/Dockerfile" false
+    build_and_publish_image "${PROD_IMG}" "${REPO_ROOT}/server-php/Dockerfile" false
 fi
 
 if [[ "${TARGET_MODE}" == "ci" || "${TARGET_MODE}" == "all" ]]; then
     CI_IMG="${IMAGE_NAME:-${DOCKER_CI_IMAGE:-$DEFAULT_CI_IMAGE}}"
-    build_and_publish_image "${CI_IMG}" "${REPO_ROOT}/docker/Dockerfile.ci" true
+    build_and_publish_image "${CI_IMG}" "${REPO_ROOT}/server-php/docker/Dockerfile.ci" true
 fi
 
 echo
