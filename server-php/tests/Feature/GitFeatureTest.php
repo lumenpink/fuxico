@@ -77,9 +77,10 @@ $gitEnv = new class
 };
 
 beforeAll(function () use ($gitEnv) {
-    $rootDir = dirname(__DIR__, 2);
-    exec("php {$rootDir}/compile.php --quiet");
-    $distFile = $rootDir.'/dist/fuxico.php';
+    $serverDir = dirname(__DIR__, 2);
+    $rootDir = dirname(__DIR__, 3);
+    exec("php {$serverDir}/compile.php --quiet");
+    $distFile = $serverDir.'/dist/fuxico.php';
 
     $gitEnv->bashBin = $rootDir.'/bin/fux';
     $gitEnv->rustBin = $rootDir.'/dist/fux-rs';

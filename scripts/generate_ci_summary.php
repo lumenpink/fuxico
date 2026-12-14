@@ -10,7 +10,7 @@ declare(strict_types=1);
  *   php scripts/generate_ci_summary.php --build-pages
  */
 $baseDir = dirname(__DIR__);
-$coverageDir = $baseDir.'/coverage';
+$coverageDir = is_dir($baseDir.'/server-php/coverage') ? $baseDir.'/server-php/coverage' : $baseDir.'/coverage';
 $isPages = in_array('--build-pages', $argv, true);
 $isStepSummary = in_array('--step-summary', $argv, true);
 

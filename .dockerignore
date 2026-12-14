@@ -1,10 +1,11 @@
 .git
 .antigravity
-tests/
+server-php/tests/
+server-rs/target/
 cli/target/
-vendor/
-data/
-coverage/
+server-php/vendor/
+server-php/data/
+server-php/coverage/
 public_reports/
 .psalm-cache/
 .phpunit.result.cache

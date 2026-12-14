@@ -18,7 +18,8 @@ mkdir -p "${DIST_DIR}"
 
 # 1. Compile standalone PHP server
 echo "🐘 Compiling standalone PHP server bundle..."
-php "${ROOT_DIR}/compile.php" --check
+php "${ROOT_DIR}/server-php/compile.php" --check
+cp "${ROOT_DIR}/server-php/dist/fuxico.php" "${DIST_DIR}/fuxico.php"
 
 # 2. Package Bash CLI client
 echo "🐚 Packaging Bash CLI client..."

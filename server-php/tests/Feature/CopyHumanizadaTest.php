@@ -3,7 +3,8 @@
 declare(strict_types=1);
 
 test('comunicacao do site, readme e i18n nao contem jargoes tecnicos proibidos', function () {
-    $rootDir = dirname(__DIR__, 2);
+    $serverDir = dirname(__DIR__, 2);
+    $rootDir = dirname(__DIR__, 3);
 
     $filesToCheck = [
         $rootDir.'/site/index.html',
@@ -14,7 +15,7 @@ test('comunicacao do site, readme e i18n nao contem jargoes tecnicos proibidos',
         $rootDir.'/site/pt/protocol.html',
         $rootDir.'/site/preview.html',
         $rootDir.'/README.md',
-        $rootDir.'/src/I18n.php',
+        $serverDir.'/src/I18n.php',
     ];
 
     $forbiddenTerms = [
@@ -37,7 +38,8 @@ test('comunicacao do site, readme e i18n nao contem jargoes tecnicos proibidos',
 });
 
 test('site em portugues contem expressoes populares e pajuba acolhedor', function () {
-    $rootDir = dirname(__DIR__, 2);
+    $serverDir = dirname(__DIR__, 2);
+    $rootDir = dirname(__DIR__, 3);
     $indexPt = (string) file_get_contents($rootDir.'/site/pt/index.html');
     $pajubaPt = (string) file_get_contents($rootDir.'/site/pt/pajuba.html');
 

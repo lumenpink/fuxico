@@ -212,6 +212,6 @@ test('cli fux uploads multi-file gist', function () use ($testEnv) {
     file_put_contents($f1, "conteudo 1\n");
     file_put_contents($f2, "print('conteudo 2')\n");
 
-    expect(file_exists('bin/fux'))->toBeTrue();
-    expect(is_executable('bin/fux'))->toBeTrue();
+    expect(file_exists(dirname(__DIR__, 3).'/bin/fux'))->toBeTrue();
+    expect(is_executable(dirname(__DIR__, 3).'/bin/fux'))->toBeTrue();
 });

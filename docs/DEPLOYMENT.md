@@ -15,8 +15,8 @@ The included `docker-compose.yml` provides a production-ready setup with persist
 services:
   app:
     build:
-      context: .
-      dockerfile: Dockerfile
+      context: ..
+      dockerfile: server-php/Dockerfile
     image: lumenpink/fuxico:latest
     container_name: fuxico
     restart: unless-stopped
@@ -90,7 +90,7 @@ When automated authentication is needed (e.g. in CI or batch jobs), export `DOCK
 The repository includes automated CI/CD workflows under `.forgejo/workflows/`:
 1. **`ci.yml`**: Runs linting (`pint`), static analysis (`psalm`), unit & feature tests (`pest`), and dependency security auditing (`composer audit` + `cargo audit`) inside `lumenpink/fuxico-ci:latest`.
 2. **`docker-publish.yml`**: Automatically builds and publishes multi-tag production images (`lumenpink/fuxico`) to Docker Hub whenever a release is published or changes land on `main`.
-3. **`docker-ci-image.yml`**: Automatically builds and publishes the testing image (`lumenpink/fuxico-ci`) when `docker/Dockerfile.ci` is modified or when triggered via manual dispatch.
+3. **`docker-ci-image.yml`**: Automatically builds and publishes the testing image (`lumenpink/fuxico-ci`) when `server-php/docker/Dockerfile.ci` is modified or when triggered via manual dispatch.
 
 ---
 

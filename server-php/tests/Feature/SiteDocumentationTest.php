@@ -3,7 +3,7 @@
 declare(strict_types=1);
 
 test('bin/verify-site.sh executes successfully and validates site integrity', function () {
-    $rootDir = dirname(__DIR__, 2);
+    $rootDir = dirname(__DIR__, 3);
     $script = $rootDir.'/bin/verify-site.sh';
 
     expect(file_exists($script))->toBeTrue();
@@ -18,7 +18,7 @@ test('bin/verify-site.sh executes successfully and validates site integrity', fu
 });
 
 test('wrangler.jsonc is configured for Cloudflare deployment to fuxico.2lp.in', function () {
-    $rootDir = dirname(__DIR__, 2);
+    $rootDir = dirname(__DIR__, 3);
     $wrangler = $rootDir.'/wrangler.jsonc';
 
     expect(file_exists($wrangler))->toBeTrue();
@@ -29,7 +29,7 @@ test('wrangler.jsonc is configured for Cloudflare deployment to fuxico.2lp.in', 
 });
 
 test('site/fux-installer and site/install.sh are valid bash scripts and executable', function () {
-    $rootDir = dirname(__DIR__, 2);
+    $rootDir = dirname(__DIR__, 3);
     $installer = $rootDir.'/site/fux-installer';
     $symlink = $rootDir.'/site/install.sh';
 
@@ -46,7 +46,7 @@ test('site/fux-installer and site/install.sh are valid bash scripts and executab
 });
 
 test('all required documentation pages exist in English and Portuguese', function () {
-    $rootDir = dirname(__DIR__, 2);
+    $rootDir = dirname(__DIR__, 3);
     $siteDir = $rootDir.'/site';
 
     $pages = [
@@ -77,7 +77,7 @@ test('all required documentation pages exist in English and Portuguese', functio
 });
 
 test('site/downloads.html contains single-board computer hardware guidance', function () {
-    $rootDir = dirname(__DIR__, 2);
+    $rootDir = dirname(__DIR__, 3);
     $downloadsEn = (string) file_get_contents($rootDir.'/site/downloads.html');
     $downloadsPt = (string) file_get_contents($rootDir.'/site/pt/downloads.html');
 
@@ -94,7 +94,7 @@ test('site/downloads.html contains single-board computer hardware guidance', fun
 });
 
 test('scripts/build_docs.php compiles markdown docs into standalone zine pages with dual-skin', function () {
-    $rootDir = dirname(__DIR__, 2);
+    $rootDir = dirname(__DIR__, 3);
     $script = $rootDir.'/scripts/build_docs.php';
 
     expect(file_exists($script))->toBeTrue();
