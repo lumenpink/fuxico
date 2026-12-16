@@ -1,0 +1,188 @@
+# Espelho de checks pro GitHub Actions.
+# Contrato: docs/dev/ci-e-espelho-github.md
+# Canonico: .forgejo/workflows/ci.yml — este arquivo espelha SOMENTE
+# os jobs de verificacao de la, nas mesmas imagens hermeticas
+# publicadas no GHCR. Publicacao, CD e distribuicao nao rodam aqui:
+# continuam exclusivos de casa.
+name: CI (checks)
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+
+jobs:
+  test:
+    name: "PHP 8.4 — Tests & Lint"
+    if: github.server_url == 'https://github.com'
+    defaults:
+      run:
+        working-directory: server-php
+    runs-on: ubuntu-latest
+    container:
+      image: ghcr.io/lumenpink/gost-ci-php:latest
+    steps:
+      - name: "Checkout"
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: "Registrar workspace como safe.directory"
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+
+      - name: "Cache vendor"
+        id: cache-vendor
+        uses: actions/cache@v4
+        with:
+          path: |
+            server-php/vendor
+            server-php/.psalm-cache
+          key: vendor-php8.4-${{ hashFiles('server-php/composer.lock') }}
+          restore-keys: |
+            vendor-php8.4-
+
+      - name: "Install Composer dependencies"
+        if: steps.cache-vendor.outputs.cache-hit != 'true'
+        run: composer install --no-interaction --prefer-dist --no-progress
+
+      - name: "composer audit — Known vulnerabilities"
+        run: composer audit --format=plain
+
+      - name: "Format Check (fmt --check)"
+        run: ./vendor/bin/pint --test
+
+      - name: "Fetch Latest External Clients (rustypaste & 0x0.st)"
+        working-directory: ${{ github.workspace }}
+        run: ./scripts/fetch_external_clients.sh bin/.clients
+
+      - name: "PEST — Test Suite + Clover coverage"
+        env:
+          XDEBUG_MODE: coverage
+        run: |
+          mkdir -p coverage
+          ./vendor/bin/pest \
+            --coverage-clover coverage/clover.xml \
+            --coverage-html coverage/html \
+            --log-junit coverage/junit.xml
+
+      - name: "Publish Test Summary"
+        if: always()
+        working-directory: ${{ github.workspace }}
+        run: php scripts/generate_ci_summary.php --step-summary
+
+      - name: "Audit Autonomous CD Workflow"
+        working-directory: ${{ github.workspace }}
+        run: bash server-php/tests/audit_cd_workflow.sh
+
+      - name: "Verify Site Integrity"
+        working-directory: ${{ github.workspace }}
+        run: ./bin/verify-site.sh
+
+  psalm:
+    name: "Psalm — Static Security Analysis"
+    if: github.server_url == 'https://github.com'
+    defaults:
+      run:
+        working-directory: server-php
+    runs-on: ubuntu-latest
+    container:
+      image: ghcr.io/lumenpink/gost-ci-php:latest
+    needs: test
+    steps:
+      - name: "Checkout"
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: "Registrar workspace como safe.directory"
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+
+      - name: "Cache vendor"
+        id: cache-vendor
+        uses: actions/cache@v4
+        with:
+          path: |
+            server-php/vendor
+            server-php/.psalm-cache
+          key: vendor-php8.4-${{ hashFiles('server-php/composer.lock') }}
+          restore-keys: |
+            vendor-php8.4-
+
+      - name: "Install dependencies"
+        if: steps.cache-vendor.outputs.cache-hit != 'true'
+        run: composer install --no-interaction --prefer-dist --no-progress
+
+      - name: "Psalm — Analysis (taints + errors)"
+        run: |
+          mkdir -p coverage
+          ./vendor/bin/psalm \
+            --config=psalm.xml \
+            --taint-analysis \
+            --report=coverage/psalm.json \
+            --report-show-info=true \
+            --no-progress \
+            --output-format=github
+
+      - name: "Publish Psalm Summary"
+        if: always()
+        working-directory: ${{ github.workspace }}
+        run: php scripts/generate_ci_summary.php --step-summary
+
+  security-audit:
+    name: "Security Auditing (PHP)"
+    if: github.server_url == 'https://github.com'
+    defaults:
+      run:
+        working-directory: server-php
+    runs-on: ubuntu-latest
+    container:
+      image: ghcr.io/lumenpink/gost-ci-php:latest
+    needs: test
+    steps:
+      - name: "Checkout"
+        uses: actions/checkout@v4
+
+      - name: "Registrar workspace como safe.directory"
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+
+      - name: "Cache vendor"
+        uses: actions/cache@v4
+        with:
+          path: server-php/vendor
+          key: vendor-php8.4-${{ hashFiles('server-php/composer.lock') }}
+
+      - name: "Install Composer dependencies"
+        run: composer install --no-interaction --prefer-dist --no-progress
+
+      - name: "composer audit — Known vulnerabilities (PHP)"
+        run: composer audit --format=plain
+
+  rust-cli-check:
+    name: "Rust CLI — Check"
+    if: github.server_url == 'https://github.com'
+    runs-on: ubuntu-latest
+    container:
+      image: ghcr.io/lumenpink/gost-ci-rust:latest
+    needs: test
+    steps:
+      - name: "Checkout"
+        uses: actions/checkout@v4
+
+      - name: "Registrar workspace como safe.directory"
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+
+      - name: "Cargo Check CLI"
+        run: |
+          cd cli
+          cargo check
+
+      - name: "Cargo Clippy CLI (zero warnings)"
+        run: |
+          cd cli
+          cargo clippy --all-targets -- -D warnings
+
+      - name: "Cargo Test CLI"
+        run: |
+          cd cli
+          cargo test
