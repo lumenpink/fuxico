@@ -57,6 +57,17 @@ minúsculas nas chaves de `env` e rejeita o arquivo inteiro quando
 canônico atual não carrega esse par; se um dia ele entrar no canônico,
 no espelho fica só o `no_proxy` minúsculo.
 
+## Destrave do primeiro aceite (2026-12-20)
+
+O primeiro run do espelho (Actions 49800782433, pós-merge do PR #87)
+falhou no passo canônico `composer audit`: advisory
+PKSA-dsy9-9bhh-pkx6 / GHSA-x3fj-vxgr-g763 no `laravel/pint` v1.32.1 do
+`composer.lock`. Correção no PR #88: bump mínimo pra v1.33.0 (só o lock
+muda) e guarda permanente em
+`server-php/tests/Unit/DependencySecurityTest.php`, que lê o lock e
+recusa pint abaixo de 1.32.2 — o audit dos dois workflows volta a ser
+portão, não surpresa.
+
 ## Regra de sincronia
 
 Quem muda os passos de verificação muda os dois arquivos no mesmo
