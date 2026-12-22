@@ -151,8 +151,14 @@ const AUTH: (&str, &str) = ("Authorization", "Bearer ficha-paridade");
 const CURL: (&str, &str) = ("User-Agent", "curl/8.5.0");
 
 const NAVEGADOR: &[(&str, &str)] = &[
-    ("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"),
-    ("User-Agent", "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36"),
+    (
+        "Accept",
+        "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+    ),
+    (
+        "User-Agent",
+        "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36",
+    ),
 ];
 
 fn php_disponivel() -> bool {
@@ -231,7 +237,8 @@ fn pagina_de_planilha_compartilhada_bate_com_o_php() {
         eprintln!("php ausente no PATH: teste de paridade ignorado");
         return;
     }
-    let dados = std::env::temp_dir().join(format!("fuxico-rs-paridade79-plan-{}", std::process::id()));
+    let dados =
+        std::env::temp_dir().join(format!("fuxico-rs-paridade79-plan-{}", std::process::id()));
     std::fs::create_dir_all(&dados).unwrap();
     let (porta_php, porta_rs, _guardas) = sobe_par(&dados);
     let xlsx = xlsx_prova();
@@ -243,14 +250,24 @@ fn pagina_de_planilha_compartilhada_bate_com_o_php() {
         Some(("file", "contas.xlsx", &xlsx)),
         &[],
     );
-    assert_eq!(up_php.status, 200, "upload PHP da planilha: {}", up_php.texto());
+    assert_eq!(
+        up_php.status,
+        200,
+        "upload PHP da planilha: {}",
+        up_php.texto()
+    );
     let up_rs = sobe_upload(
         porta_rs,
         &[("customName", "planrs.xlsx")],
         Some(("file", "contas.xlsx", &xlsx)),
         &[],
     );
-    assert_eq!(up_rs.status, 200, "upload RS da planilha: {}", up_rs.texto());
+    assert_eq!(
+        up_rs.status,
+        200,
+        "upload RS da planilha: {}",
+        up_rs.texto()
+    );
 
     // A página servida por cada servidor, do item criado pelo outro,
     // é byte a byte a do PHP.
@@ -273,7 +290,15 @@ fn pagina_de_planilha_compartilhada_bate_com_o_php() {
     }
     let pagina_php = pedido(porta_php, "GET", "/planphp", NAVEGADOR, b"");
     let pagina_rs = pedido(porta_rs, "GET", "/planphp", NAVEGADOR, b"");
-    assert_eq!(pagina_rs.body, pagina_php.body, "página de planilha byte a byte");
+    assert_eq!(
+        pagina_rs.body, pagina_php.body,
+        "página de planilha byte a byte"
+    );
+    assert_eq!(
+        pagina_rs.header("content-type"),
+        pagina_php.header("content-type"),
+        "página de planilha: content-type"
+    );
 
     // Ver a página não conta view: o download bruto segue íntegro
     // nos dois servidores depois de várias visitas.
@@ -285,19 +310,46 @@ fn pagina_de_planilha_compartilhada_bate_com_o_php() {
     assert_eq!(dl.status, 200, "download depois das visitas");
     assert_eq!(dl.body, xlsx, "download devolve o xlsx original");
 
-    // Planilha inválida (lixo com nome .xlsx): degrada para o
+    // Planilha que vira inválida em disco (o upload de lixo é
+    // recusado pelo validador de mime dos dois): degrada para o
     // pré-download nos dois, byte a byte.
     let up_lixo = sobe_upload(
         porta_php,
         &[("customName", "lixo.xlsx")],
-        Some(("file", "lixo.xlsx", b"isto nao e um xlsx")),
+        Some(("file", "lixo.xlsx", &xlsx)),
         &[],
     );
-    assert_eq!(up_lixo.status, 200, "upload do lixo: {}", up_lixo.texto());
+    assert_eq!(
+        up_lixo.status,
+        200,
+        "upload da planilha a corromper: {}",
+        up_lixo.texto()
+    );
+    let dir_arquivos = dados.join("files");
+    let mut corrompido = false;
+    for entrada in std::fs::read_dir(&dir_arquivos).unwrap() {
+        let caminho = entrada.unwrap().path();
+        if caminho
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .starts_with("lixo")
+        {
+            std::fs::write(&caminho, b"isto nao e um xlsx").unwrap();
+            corrompido = true;
+        }
+    }
+    assert!(
+        corrompido,
+        "arquivo da planilha a corromper existe em disco"
+    );
     let pre_php = pedido(porta_php, "GET", "/lixo", NAVEGADOR, b"");
     let pre_rs = pedido(porta_rs, "GET", "/lixo", NAVEGADOR, b"");
     assert_eq!(pre_rs.status, pre_php.status, "degradação: status");
-    assert_eq!(pre_rs.body, pre_php.body, "degradação: pré-download byte a byte");
+    assert_eq!(
+        pre_rs.body, pre_php.body,
+        "degradação: pré-download byte a byte"
+    );
     assert!(
         !pre_rs.texto().contains("planilha-pagina"),
         "degradação não é a página de planilha"
@@ -336,4 +388,3 @@ fn sobe_upload(
     headers.extend_from_slice(extra);
     pedido(porta, "POST", "/", &headers, &corpo)
 }
-

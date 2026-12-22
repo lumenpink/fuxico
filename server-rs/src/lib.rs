@@ -2455,6 +2455,97 @@ fn buscar_no_mocambo(url: &str, range: Option<String>) -> Option<RespostaMocambo
     })
 }
 
+/// O `App::renderSpreadsheetPage` do PHP (#79): a página de
+/// planilha compartilhada. `Some` = a resposta foi entregue (a
+/// página, ou o 410 de share revogado); `None` = degradar para o
+/// pré-download, como o `false` do PHP. O fragmento vem do ponto
+/// tipado do #80 (`RenderizadorBiblioteca`, biblioteca interna —
+/// a divergência de meio contra o binário externo do PHP é a
+/// decisão do #80). Ver a página não conta view nem queima.
+async fn pagina_planilha_compartilhada(st: &Arc<Estado>, item: &Item) -> Option<Response> {
+    use render::PlanilhaRenderer;
+    if item.size > render::MAX_RENDER_BYTES as i64 {
+        return None;
+    }
+    let bytes: Vec<u8> = if item.source == "mocambo" {
+        let meta = item
+            .mocambo_meta
+            .as_deref()
+            .and_then(|m| proto::json_parse(m.as_bytes()));
+        let campo_meta = |nome: &str| -> Option<String> {
+            match meta.as_ref().and_then(|m| m.get(nome)) {
+                Some(proto::JsonVal::Str(s)) => Some(s.clone()),
+                _ => None,
+            }
+        };
+        // Mesmas proteções do stream reverso (#64): URL fora da
+        // base esperada nunca é buscada, redirect nunca é seguido.
+        if !url_stream_valida(
+            &st.cfg.mocambo_stream_base,
+            campo_meta("stream_url").as_deref(),
+            campo_meta("mocambo_token").as_deref(),
+        ) {
+            st.db.delete_by_slug(&item.slug);
+            return Some(plain(
+                StatusCode::GONE,
+                "410 Gone: compartilhamento do Mocambo indisponível.\n",
+            ));
+        }
+        let stream_url = campo_meta("stream_url").unwrap();
+        let resposta =
+            tokio::task::spawn_blocking(move || buscar_no_mocambo(&stream_url, None)).await;
+        let up = resposta.ok().flatten()?;
+        if up.status == 404 || up.status == 410 {
+            st.db.delete_by_slug(&item.slug);
+            return Some(plain(
+                StatusCode::GONE,
+                "410 Gone: compartilhamento revogado ou expirado no Mocambo.\n",
+            ));
+        }
+        if up.status != 200 {
+            return None;
+        }
+        // O PHP lê no máximo o teto + 1 para detectar excesso; aqui
+        // o corpo já veio inteiro da busca e o excesso degrada.
+        if up.corpo.len() > render::MAX_RENDER_BYTES {
+            return None;
+        }
+        up.corpo
+    } else {
+        let nome_arquivo = item
+            .file_path
+            .clone()
+            .filter(|n| !n.is_empty())
+            .unwrap_or_else(|| item.slug.clone());
+        let caminho = st.cfg.files_dir.join(&nome_arquivo);
+        let Ok(meta) = std::fs::metadata(&caminho) else {
+            return None;
+        };
+        if !meta.is_file() || meta.len() > render::MAX_RENDER_BYTES as u64 {
+            return None;
+        }
+        std::fs::read(&caminho).ok()?
+    };
+    // O `renderFragment` do PHP devolve null com
+    // FUXICO_DISABLE_PLANILHA=1; a biblioteca devolve erro onde o
+    // binário falharia — os dois degradam para o pré-download.
+    if std::env::var("FUXICO_DISABLE_PLANILHA").as_deref() == Ok("1") {
+        return None;
+    }
+    let fragmento = render::RenderizadorBiblioteca
+        .render_fragment(&bytes)
+        .ok()?;
+    Some(html(
+        StatusCode::OK,
+        render::pagina_planilha(
+            &item.slug,
+            item.original_name.as_deref(),
+            item.size,
+            &fragmento,
+        ),
+    ))
+}
+
 /// O ramo Mocambo do `App::streamRawFileItem` do PHP: revalida a URL
 /// gravada, busca no Mocambo e serve — fatiando na borda quando o
 /// Mocambo ignora o Range, e apagando o item quando ele revoga.
@@ -3306,6 +3397,17 @@ async fn fallback(
                     .any(|p| ua.to_lowercase().starts_with(p));
                 let navegador_html = aceita.contains("text/html") && !terminal;
                 if navegador_html && !bruto {
+                    // Planilha compartilhada (#79): a página do
+                    // `renderSpreadsheetPage` do PHP, com o fragmento
+                    // do ponto tipado do #80; sem página, degrada
+                    // para o pré-download. Ver a página não conta
+                    // view nem queima oneshot.
+                    if render::eh_planilha(item.mime_type.as_deref(), item.original_name.as_deref())
+                    {
+                        if let Some(pagina) = pagina_planilha_compartilhada(&st, &item).await {
+                            return pagina;
+                        }
+                    }
                     return html(StatusCode::OK, pagina_pre_download(&item));
                 }
                 if item.source == "mocambo" {

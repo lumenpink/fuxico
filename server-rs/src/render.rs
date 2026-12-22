@@ -49,6 +49,103 @@ impl From<joaju_planilhas::Erro> for RenderError {
     }
 }
 
+/// O mime XLSX do `SpreadsheetRenderer::MIME_XLSX` do PHP.
+pub const MIME_XLSX: &str = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+
+/// `SpreadsheetRenderer::isSpreadsheet` do PHP: é planilha quando o
+/// mime é o XLSX ou o nome original termina em `.xlsx`
+/// (comparações em minúsculas, com o mime aparado).
+pub fn eh_planilha(mime: Option<&str>, original_name: Option<&str>) -> bool {
+    let mime = mime.unwrap_or("").trim().to_lowercase();
+    if mime == MIME_XLSX {
+        return true;
+    }
+    let nome = original_name.unwrap_or("");
+    let ext = nome.rsplit('.').next().unwrap_or("");
+    nome.contains('.') && ext.to_lowercase() == "xlsx"
+}
+
+/// Escape do `htmlspecialchars(..., ENT_QUOTES, 'UTF-8')` do PHP.
+fn escapar_html(texto: &str) -> String {
+    let mut out = String::with_capacity(texto.len());
+    for c in texto.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#039;"),
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
+/// O `number_format($v, 2)` do PHP: duas casas, `.` decimal e `,`
+/// como separador de milhar.
+fn numero_formatado(valor: f64) -> String {
+    let bruto = format!("{:.2}", valor);
+    let (inteiro, casas) = bruto.split_once('.').unwrap_or((&bruto, "00"));
+    let (sinal, digitos) = match inteiro.strip_prefix('-') {
+        Some(resto) => ("-", resto),
+        None => ("", inteiro),
+    };
+    let mut agrupado = String::new();
+    for (i, c) in digitos.chars().enumerate() {
+        if i > 0 && (digitos.len() - i) % 3 == 0 {
+            agrupado.push(',');
+        }
+        agrupado.push(c);
+    }
+    format!("{sinal}{agrupado}.{casas}")
+}
+
+/// O tamanho formatado do `SpreadsheetRenderer::renderPage`:
+/// GB/MB/KB com `number_format(..., 2)`, senão `{size} B`.
+fn tamanho_formatado(size: i64) -> String {
+    if size >= 1_073_741_824 {
+        format!("{} GB", numero_formatado(size as f64 / 1_073_741_824.0))
+    } else if size >= 1_048_576 {
+        format!("{} MB", numero_formatado(size as f64 / 1_048_576.0))
+    } else if size >= 1024 {
+        format!("{} KB", numero_formatado(size as f64 / 1024.0))
+    } else {
+        format!("{size} B")
+    }
+}
+
+/// O molde da página de planilha, capturado verbatim do heredoc do
+/// `SpreadsheetRenderer::renderPage` do PHP com valores-sentinela
+/// (`FXSLUG9`, `FXNOME9`, o tamanho de 2048 bytes = `2.00 KB` e o
+/// fragmento `FXFRAG9`).
+const PAGINA_PLANILHA: &str = include_str!("../assets/pagina_planilha.html");
+
+/// `SpreadsheetRenderer::renderPage` do PHP: a página de exibição
+/// da planilha compartilhada, com o fragmento já renderizado. Nome
+/// e slug entram escapados; o tamanho segue o `match` do PHP.
+pub fn pagina_planilha(
+    slug: &str,
+    original_name: Option<&str>,
+    size: i64,
+    fragmento: &str,
+) -> String {
+    let nome = original_name.filter(|n| !n.is_empty()).unwrap_or(slug);
+    let (antes, depois) = PAGINA_PLANILHA
+        .split_once("FXFRAG9")
+        .expect("molde da página tem o sentinela do fragmento");
+    let substituir = |parte: &str| {
+        parte
+            .replace("FXNOME9", &escapar_html(nome))
+            .replace("FXSLUG9", &escapar_html(slug))
+            .replace("2.00 KB", &tamanho_formatado(size))
+    };
+    let mut pagina = String::with_capacity(PAGINA_PLANILHA.len() + fragmento.len());
+    pagina.push_str(&substituir(antes));
+    pagina.push_str(fragmento);
+    pagina.push_str(&substituir(depois));
+    pagina
+}
+
 /// Contrato do render de planilhas: recebe os bytes do `.xlsx` e
 /// devolve o fragmento HTML da tabela, igual ao que o PHP injeta na
 /// página do share.
@@ -171,6 +268,49 @@ mod tests {
             RenderError::PlanilhaInvalida("x".to_string()).to_string(),
             "planilha inválida: x"
         );
+    }
+
+    #[test]
+    fn eh_planilha_pelo_mime_ou_pela_extensao() {
+        assert!(eh_planilha(Some(MIME_XLSX), Some("contas.bin")));
+        assert!(eh_planilha(
+            Some(" Application/Vnd.Openxmlformats-Officedocument.Spreadsheetml.Sheet "),
+            None
+        ));
+        assert!(eh_planilha(Some("application/zip"), Some("contas.XLSX")));
+        assert!(eh_planilha(None, Some("contas.xlsx")));
+        assert!(!eh_planilha(Some("text/plain"), Some("contas.csv")));
+        assert!(!eh_planilha(None, Some("xlsx")));
+        assert!(!eh_planilha(None, None));
+    }
+
+    #[test]
+    fn tamanho_formatado_como_o_render_page() {
+        assert_eq!(tamanho_formatado(0), "0 B");
+        assert_eq!(tamanho_formatado(1023), "1023 B");
+        assert_eq!(tamanho_formatado(1024), "1.00 KB");
+        assert_eq!(tamanho_formatado(2048), "2.00 KB");
+        assert_eq!(tamanho_formatado(1_048_576), "1.00 MB");
+        assert_eq!(tamanho_formatado(1_500_000), "1.43 MB");
+        assert_eq!(tamanho_formatado(1_073_741_824), "1.00 GB");
+        assert_eq!(tamanho_formatado(2_684_354_560), "2.50 GB");
+    }
+
+    #[test]
+    fn pagina_planilha_substitui_e_escapa() {
+        let pagina = pagina_planilha("abc", Some("a<b>.xlsx"), 2048, "<div>FRAG</div>");
+        assert!(pagina.starts_with("<!DOCTYPE html>"));
+        assert!(pagina.contains("<title>a&lt;b&gt;.xlsx - Fuxico</title>"));
+        assert!(pagina.contains("href=\"/abc/r\""));
+        assert!(pagina.contains("(2.00 KB)"));
+        assert!(pagina.contains("<div>FRAG</div>\n    </div>"));
+        assert!(!pagina.contains("FXSLUG9"));
+        assert!(!pagina.contains("FXNOME9"));
+        assert!(!pagina.contains("FXFRAG9"));
+        // Sem nome original, cai para o slug, como o PHP.
+        let sem_nome = pagina_planilha("xyz", None, 10, "F");
+        assert!(sem_nome.contains("<title>xyz - Fuxico</title>"));
+        assert!(sem_nome.contains("(10 B)"));
     }
 
     #[test]
