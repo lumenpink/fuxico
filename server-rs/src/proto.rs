@@ -947,6 +947,8 @@ mod tests {
         assert_eq!(JsonVal::Num("42".into(), 42.0).php_encode(), "42");
         assert_eq!(JsonVal::Num("100.0".into(), 100.0).php_encode(), "100.0");
         assert_eq!(JsonVal::Num("1.5".into(), 1.5).php_encode(), "1.5");
+        assert_eq!(JsonVal::Num("2.25".into(), 2.25).php_encode(), "2.25");
+        assert_eq!(JsonVal::Num("2.25".into(), 2.25).php_string(), "2.25");
         assert_eq!(JsonVal::Str("a/b\"c".into()).php_encode(), "\"a\\/b\\\"c\"");
         assert_eq!(
             JsonVal::Arr(vec![JsonVal::Num("1".into(), 1.0), JsonVal::Null]).php_encode(),
@@ -1056,6 +1058,16 @@ mod tests {
         assert_eq!(
             sha256_hex(b"conteudo editado"),
             "e2927a9a82864f9939c054bc068595824f6430ed42f52ebc3d37ffcc387d5f2a"
+        );
+        // Vetores longos (56 e 112 bytes): cruzam blocos e a borda do
+        // preenchimento.
+        assert_eq!(
+            sha256_hex(b"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq"),
+            "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1"
+        );
+        assert_eq!(
+            sha256_hex(b"abcdefghbcdefghicdefghijdefghijkefghijklfghijklmghijklmnhijklmnoijklmnopjklmnopqklmnopqrlmnopqrsmnopqrstnopqrstu"),
+            "cf5b16a778af8380036ce59e7b0492370b249b11e8f07a51afac45037afee9d1"
         );
     }
 
