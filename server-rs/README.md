@@ -58,6 +58,7 @@ Configuração pelas mesmas variáveis do PHP (`FUXICO_PUBLIC_MODE`,
 Testes:
 
 ```sh
-cargo test            # unitários
-cargo test --test parity_test   # paridade contra o PHP real (pede php no PATH)
+cargo test            # unitários + paridade (fatias 1 e 2)
+cargo test --test parity_test   # paridade da fatia 1 contra o PHP real (pede php no PATH)
+cargo test --test parity_uploads_test   # paridade da fatia 2 (uploads/downloads)
 ```
