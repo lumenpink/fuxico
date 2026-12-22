@@ -5,7 +5,7 @@ desenho #74. A regra de ouro: **a interface é a do PHP, intacta**. Mesmas
 rotas, mesmos corpos, mesmos status; a paridade é provada por testes contra
 o PHP real, não por promessa.
 
-Estado: fatias 1 (#76) e 2 (#77) cobertas. Da fatia 1: raiz (banner de
+Estado: fatias 1 (#76), 2 (#77) e 3 (#78) cobertas. Da fatia 1: raiz (banner de
 texto e Web UI em pt/en, com modo público e tamanho máximo da
 configuração), 401 do `/list`, 404 de item e de card OG, 405 na raiz.
 
@@ -35,10 +35,58 @@ binário):
   oneshots, só itens `file`, teto de 500), com filtro por usuária para
   fichas de membros da tabela `users`.
 
-Fora desta fatia (respondem 501 até a fatia própria): painel e APIs
-(#78), gist/zine/documentos Markdown renderizados/planilhas e os tipos
-`doc`/`gist`/`git`/`folder` no download (#79/#81), busca remota
-(`remote`/`fetch`, resenha) e itens de origem Mocambo (stream reverso).
+Da fatia 3 (#78, painel e APIs do dashboard), sobre o mesmo banco:
+
+- `GET /painel` — a página do painel administrativo, byte a byte como o
+  `Views::renderDashboardUI` do PHP (capturada verbatim em pt/en, com
+  `IS_PUBLIC_MODE` da configuração); método fora do GET: o 405 do PHP.
+- `GET /api/me` — o contexto de quem chamou (`resolveAuth` do PHP:
+  ficha mestre vira `admin`/`mestre`, usuária da tabela `users` com o
+  seu papel), com os 401 do PHP em instância privada e em modo público.
+- `GET/POST /api/users`, `POST /api/users/<id>/token`,
+  `DELETE /api/users/<id>` — gestão de usuárias, só para `admin`, com
+  as mensagens, validações e códigos (400/403/404/409) do PHP.
+- `GET /api/stats` — os totais do `Database::getStats` (membro vê só
+  os próprios itens).
+- `GET /api/items` — lista do dashboard com busca, tipo, faixa de
+  datas, filtro de usuária e paginação, no formato do PHP (com o campo
+  `author` da junção com `users` e a `url` montada por item);
+  `DELETE /api/items/<slug>` (dona, membro só apaga o que é seu),
+  `POST /api/items/bulk-delete` (só admin) e
+  `PATCH|PUT /api/items/<slug>` (expiração, cota de downloads,
+  oneshot, nome, URL alvo, hash — com recálculo do arquivo —, tema e
+  conteúdo, com as permissões do PHP).
+- `POST /api/mocambo/share` e `DELETE /api/mocambo/share/<slug>` — a
+  integração com o Mocambo dos tickets #64/#65, autenticada pela ficha
+  de validação (`X-Mocambo-Validation-Token` contra
+  `FUXICO_MOCAMBO_SECRET`): sem segredo configurado, 503 e nada é
+  gravado; ficha errada ou ausente, 401 (fail-closed). Share de
+  arquivo exige `mocambo_token` e `mocambo_stream_url`, e a URL só é
+  aceita se for exatamente o stream interno daquele token na base de
+  `FUXICO_MOCAMBO_STREAM_BASE_URL` (igualdade exata: host, caminho,
+  userinfo, query ou fragmento arbitrários são recusados com 422).
+  Prevalece a expiração mais cedo entre o `ttl` local e o `expires_at`
+  do Mocambo; `expires_at` já vencido é 422. Pasta (`type: folder`)
+  dispensa token/stream e guarda a lista de arquivos em `data`.
+- Stream reverso dos itens de origem Mocambo: `GET /<slug>` (e
+  `/raw`/`/r`) de item `file` do Mocambo revalida a URL gravada a cada
+  pedido — URL fora da base apaga o item e responde 410, sem nunca
+  buscar o endereço adulterado; o upstream é buscado **sem seguir
+  redirects**; 404/410 do Mocambo apagam o item e viram 410 na borda
+  (revogação mata o stream); falha de conexão ou status inesperado é
+  502; `Range` do cliente é reconstruído e repassado, 206 do upstream
+  é repassado fiel, 200 é fatiado na borda e sintaxe de Range quebrada
+  é 416 (contrato dos tickets #64/#65/#66/#67). Itens `folder`
+  ganham a página de pasta do PHP (`Views::renderFolderView`) e o
+  download `/<slug>/zip` com o mesmo ZIP (DEFLATE quando comprime).
+
+Fora desta fatia (respondem 501 até a fatia própria): gist/zine/
+documentos Markdown renderizados/planilhas e os tipos `doc`/`gist` no
+download, `POST /api/gist` e `POST /api/git` (#79/#81), Git HTTP
+(#81), busca remota (`remote`/`fetch`, resenha) e o rebake de
+documentos Markdown no `PATCH /api/items/<slug>` (a atualização de
+parâmetros, tipo e conteúdo é aplicada; a regeneração do HTML assado
+do documento é da fatia #79, junto da renderização de Markdown).
 Upload com marca de documento (`doc`/`render`/`type=doc`) ainda
 diverge: o server-rs o guarda como arquivo comum até a fatia #79
 portar a renderização de documentos.
@@ -53,12 +101,14 @@ cargo run --release
 Configuração pelas mesmas variáveis do PHP (`FUXICO_PUBLIC_MODE`,
 `FUXICO_MAX_UPLOAD_SIZE`, `FUXICO_LANG`, `FUXICO_AUTH_TOKENS`,
 `FUXICO_DATA_DIR`, `FUXICO_BASE_URL`, `FUXICO_SLUG_LENGTH`,
-`FUXICO_SECRET_SLUG_LENGTH`), mais `FUXICO_RS_ADDR`.
+`FUXICO_SECRET_SLUG_LENGTH`, `FUXICO_MOCAMBO_SECRET`,
+`FUXICO_MOCAMBO_STREAM_BASE_URL`), mais `FUXICO_RS_ADDR`.
 
 Testes:
 
 ```sh
-cargo test            # unitários + paridade (fatias 1 e 2)
+cargo test            # unitários + paridade (fatias 1, 2 e 3)
 cargo test --test parity_test   # paridade da fatia 1 contra o PHP real (pede php no PATH)
 cargo test --test parity_uploads_test   # paridade da fatia 2 (uploads/downloads)
+cargo test --test parity_api_test   # paridade da fatia 3 (painel, APIs e share do Mocambo)
 ```
