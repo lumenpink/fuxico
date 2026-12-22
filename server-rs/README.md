@@ -5,7 +5,10 @@ desenho #74. A regra de ouro: **a interface é a do PHP, intacta**. Mesmas
 rotas, mesmos corpos, mesmos status; a paridade é provada por testes contra
 o PHP real, não por promessa.
 
-Estado: fatias 1 (#76), 2 (#77), 3 (#78) e 4 (#80) cobertas. Da fatia 1: raiz (banner de
+Estado: fatias 1 (#76), 2 (#77), 3 (#78) e 4 (#80) cobertas. A
+fatia 5 (#79) está **em andamento**: a página de planilha
+compartilhada está entregue e provada; gist e zine/markdown seguem
+o contrato abaixo e respondem 501 até o porte pousar. Da fatia 1: raiz (banner de
 texto e Web UI em pt/en, com modo público e tamanho máximo da
 configuração), 401 do `/list`, 404 de item e de card OG, 405 na raiz.
 
@@ -111,18 +114,69 @@ fatia de planilhas (#79) vai ligar à página:
   fragmento da biblioteca byte a byte igual ao do binário de
   referência sobre planilhas geradas pela API da crate.
 
-Fora desta fatia (respondem 501 até a fatia própria): gist/zine/
-documentos Markdown renderizados/planilhas e os tipos `doc`/`gist` no
-download, `POST /api/gist` e `POST /api/git` (#79/#81), Git HTTP
-(#81), busca remota (`remote`/`fetch`, resenha) e o rebake de
-documentos Markdown no `PATCH /api/items/<slug>` (a atualização de
-parâmetros, tipo e conteúdo é aplicada; a regeneração do HTML assado
-do documento é da fatia #79, junto da renderização de Markdown).
-A página de planilha compartilhada também é do #79: ela passa a
-chamar o ponto tipado desta fatia.
-Upload com marca de documento (`doc`/`render`/`type=doc`) ainda
-diverge: o server-rs o guarda como arquivo comum até a fatia #79
-portar a renderização de documentos.
+Da fatia 5 (#79, paridade gist, zine/markdown e planilhas — em
+andamento; por ora só a página de planilha, ao fim da seção), o
+contrato é, sobre o mesmo banco e a mesma pasta de arquivos:
+
+- Gists multifiles: `POST /` com `files[]` ou `type=gist`
+  (`Storage::storeGistFiles` em `<slug>_gist/`, título do
+  `customName` ou do primeiro arquivo, HTML assado do
+  `GistRenderer::render` em `<slug>.html`, item `type=gist` com
+  `file_path=<slug>.zip`, mime `application/zip` e tamanho = soma dos
+  arquivos; erros exatos do PHP: 400 sem arquivos e 413 acima do
+  teto) e `POST /api/gist` (JSON ou multipart, com o 401 JSON de
+  instância privada sem ficha, os erros JSON exatos de
+  files ausente/vazio/acima do teto e a resposta
+  `{slug,url,raw_url,zip_url,x_token,files,total_bytes}` em JSON
+  pretty ou `<url>\n` em texto, sempre com o cabeçalho `x-token`).
+  `GET /<slug>` de gist conta view e queima oneshot/cota como o PHP;
+  bruto (Accept sem `text/html` ou `?raw`) devolve o conteúdo puro
+  (1 arquivo) ou os blocos `=== File: <nome> ===` (vários); com
+  `text/html`, serve o `<slug>.html` assado — rebake pelo
+  `GistRenderer` se o arquivo não existir, sem `default_theme`.
+  Sub-rotas: `/<slug>/raw[/<nome>]` e `/<slug>/r` (arquivo pedido ou
+  o primeiro, content-type por extensão), `/<slug>/zip`
+  (`Storage::getGistZip`, nome de download do `original_name`
+  sanitizado) e `/<slug>/embed.js` (`GistRenderer::renderEmbedJs`;
+  para `file`, o mesmo widget com o arquivo único).
+- Documentos Markdown (tipo `doc`): upload `POST /` com marca de
+  documento (`doc` presente, `render` em {true,1,md,markdown,doc},
+  `type=doc` ou cabeçalho `Fuxico-Doc`) e arquivo Markdown (extensão
+  `md` ou mime em {text/markdown, text/x-markdown, text/plain})
+  assa o HTML do `MarkdownRenderer::render` em `<slug>.html`
+  (tema `acad` só quando o POST pede `acad`, senão `zine`), apaga o
+  `<slug>.pdf` em cache, guarda `assets[]` em `<slug>_assets/` e
+  responde a URL **sem** extensão; o item guarda mime
+  `text/markdown` e `data={"theme":...}`. `GET /<slug>` de doc:
+  bruto faz stream do `.md` como `text/plain` com o nome original;
+  com `text/html`, serve o assado (rebake se faltar, tema de
+  `data.theme`) com nome de exibição `<nome>.html`. O
+  `MarkdownRenderer` portado cobre frontmatter YAML simples,
+  placeholders de código/math/HTML antes de qualquer substituição,
+  headings, listas, tabelas, blockquotes, callouts Obsidian,
+  wikilinks, embeds, imagens/links com prefixo de assets, footnotes,
+  `==mark==` e diagramas Joaju (URL de render; sem o serviço, a
+  degradação é a do PHP). `PATCH /api/items/<slug>` ganha o rebake:
+  virar doc, mudar conteúdo e/ou tema regeneram o `<slug>.html`.
+  `/<slug>/pdf` e `/<slug>.pdf` compilam via Joaju
+  (`POST <FUXICO_JOAJU_URL>/compile`) com cache em `<slug>.pdf`;
+  falha sem cache é o 502 exato do PHP.
+- Página de planilha compartilhada (**entregue**): `GET /<slug>`
+  de `file` planilha (`SpreadsheetRenderer::isSpreadsheet`: mime
+  XLSX ou extensão `.xlsx`) com Accept `text/html` de navegador
+  serve `SpreadsheetRenderer::renderPage` com o fragmento do ponto
+  tipado do #80 (`RenderizadorBiblioteca` — biblioteca interna, sem
+  processo externo; a divergência de meio contra o binário do PHP é
+  a decisão do #80, com o fragmento provado byte a byte). Acima do
+  teto de 25 MiB, fragmento inválido ou falha de leitura degradam
+  para o pré-download; share do Mocambo revalida a `stream_url`
+  (fora da base: apaga o item e 410; 404/410 do upstream: apaga e
+  410; outro status/falha: degrada). Ver a página não conta view
+  nem queima oneshot — quem conta é o download.
+
+Fora desta fatia (respondem 501 até a fatia própria):
+`POST /api/git` e Git HTTP (#81) e busca remota
+(`remote`/`fetch`, resenha).
 
 Rodar:
 
@@ -135,7 +189,8 @@ Configuração pelas mesmas variáveis do PHP (`FUXICO_PUBLIC_MODE`,
 `FUXICO_MAX_UPLOAD_SIZE`, `FUXICO_LANG`, `FUXICO_AUTH_TOKENS`,
 `FUXICO_DATA_DIR`, `FUXICO_BASE_URL`, `FUXICO_SLUG_LENGTH`,
 `FUXICO_SECRET_SLUG_LENGTH`, `FUXICO_MOCAMBO_SECRET`,
-`FUXICO_MOCAMBO_STREAM_BASE_URL`), mais `FUXICO_RS_ADDR`.
+`FUXICO_MOCAMBO_STREAM_BASE_URL`, `FUXICO_JOAJU_URL`,
+`FUXICO_DISABLE_PLANILHA`), mais `FUXICO_RS_ADDR`.
 
 Testes:
 
@@ -145,6 +200,7 @@ cargo test --test parity_test   # paridade da fatia 1 contra o PHP real (pede ph
 cargo test --test parity_uploads_test   # paridade da fatia 2 (uploads/downloads)
 cargo test --test parity_api_test   # paridade da fatia 3 (painel, APIs e share do Mocambo)
 cargo test --test parity_planilha_test   # ponto tipado do render (#80): biblioteca × binário de referência (JOAJU_PLANILHAS_BIN aponta outro binário)
+cargo test --test parity_gist_doc_test   # paridade da fatia 5 (#79): gists, documentos Markdown e página de planilha contra o PHP real
 ```
 
 A primeira compilação baixa a `joaju-planilhas` (e o IronCalc dela)
