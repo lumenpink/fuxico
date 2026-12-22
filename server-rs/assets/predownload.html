@@ -1,0 +1,211 @@
+<!DOCTYPE html>
+<html lang="pt">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>{{FILENAME}} - Fuxico Pré-Download</title>
+    <meta property="og:type" content="website">
+    <meta property="og:title" content="{{FILENAME}} — Fuxico">
+    <meta property="og:description" content="Arquivo compartilhado via Fuxico ({{SIZE}}, {{MIME}})">
+    <meta property="og:image" content="/{{SLUG}}/og.png">
+    <meta property="og:image:width" content="1200">
+    <meta property="og:image:height" content="630">
+    <meta name="twitter:card" content="summary_large_image">
+    <meta name="twitter:title" content="{{FILENAME}} — Fuxico">
+    <meta name="twitter:description" content="Arquivo compartilhado via Fuxico ({{SIZE}}, {{MIME}})">
+    <meta name="twitter:image" content="/{{SLUG}}/og.png">
+    <link href="https://fonts.googleapis.com/css2?family=Anton&family=Space+Mono:wght@400;700&family=Space+Grotesk:wght@500;700&display=swap" rel="stylesheet">
+    <style>
+        :root {
+            --bg-color: #121016;
+            --card-bg: #1a1622;
+            --text-main: #f5f4ef;
+            --text-muted: #9f97ad;
+            --acid-yellow: #e2f835;
+            --acid-yellow-hover: #ccee22;
+            --electric-pink: #ff2a85;
+            --shadow-hard: 6px 6px 0px #0a080d;
+            --font-display: 'Anton', sans-serif;
+            --font-mono: 'Space Mono', monospace;
+            --font-heading: 'Space Grotesk', sans-serif;
+        }
+        * { box-sizing: border-box; margin: 0; padding: 0; }
+        body {
+            background-color: var(--bg-color);
+            background-image: radial-gradient(circle, rgba(226, 248, 53, 0.05) 1.5px, transparent 1.5px);
+            background-size: 20px 20px;
+            color: var(--text-main);
+            font-family: var(--font-mono);
+            min-height: 100vh;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            padding: 24px 16px;
+        }
+        .container.pre-download {
+            background: var(--card-bg);
+            border: 2px solid var(--electric-pink);
+            box-shadow: var(--shadow-hard);
+            max-width: 640px;
+            width: 100%;
+            padding: 32px 24px;
+            text-align: center;
+            position: relative;
+        }
+        .trans-stripe {
+            display: flex;
+            flex-direction: column;
+            width: 100%;
+            height: 12px;
+            margin-bottom: 24px;
+            border-bottom: 2px solid #000;
+        }
+        .trans-stripe-line { flex: 1; width: 100%; }
+        .trans-stripe-line.blue { background-color: #5BCEFA; }
+        .trans-stripe-line.pink { background-color: #F5A9B8; }
+        .trans-stripe-line.white { background-color: #FFFFFF; }
+        .title {
+            font-family: var(--font-display);
+            font-size: 1.8rem;
+            color: var(--acid-yellow);
+            word-break: break-all;
+            margin-bottom: 12px;
+            text-shadow: 2px 2px 0px #000;
+        }
+        .meta-list {
+            margin: 20px 0;
+            padding: 16px;
+            background: #121016;
+            border: 1px dashed #383047;
+            text-align: left;
+            font-size: 0.9rem;
+            display: flex;
+            flex-direction: column;
+            gap: 8px;
+        }
+        .meta-row { display: flex; justify-content: space-between; word-break: break-all; }
+        .meta-label { color: var(--text-muted); }
+        .meta-value { color: var(--text-main); font-weight: bold; }
+        .badge {
+            display: inline-block;
+            font-size: 0.75rem;
+            padding: 4px 10px;
+            border-radius: 2px;
+            font-weight: bold;
+            text-transform: uppercase;
+        }
+        .badge-mocambo {
+            background: #2a1538;
+            color: #d175ff;
+            border: 1px solid #ff2a85;
+        }
+        .badge-native {
+            background: #1c2e1f;
+            color: #55f385;
+            border: 1px solid #55f385;
+        }
+        .preview-box {
+            margin: 20px 0;
+            padding: 12px;
+            background: #0e0c12;
+            border: 1px solid #2a2436;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+        }
+        .preview-img {
+            max-width: 100%;
+            max-height: 380px;
+            object-fit: contain;
+            border: 1px solid #383047;
+        }
+        .pdf-box { padding: 30px 20px; }
+        .pdf-icon { font-size: 3rem; margin-bottom: 8px; }
+        .pdf-hint { color: var(--text-muted); font-size: 0.85rem; }
+        .actions {
+            display: flex;
+            flex-direction: column;
+            gap: 12px;
+            margin-top: 24px;
+        }
+        .btn {
+            display: inline-block;
+            text-decoration: none;
+            font-family: var(--font-heading);
+            font-size: 1.05rem;
+            font-weight: bold;
+            padding: 14px 24px;
+            cursor: pointer;
+            transition: all 0.15s ease;
+            text-transform: uppercase;
+            box-shadow: 3px 3px 0px #0a080d;
+        }
+        .btn-download {
+            background: var(--acid-yellow);
+            color: #000;
+            border: 2px solid #000;
+        }
+        .btn-download:hover {
+            background: var(--acid-yellow-hover);
+            transform: translate(-1px, -1px);
+            box-shadow: 4px 4px 0px #0a080d;
+        }
+        .btn-zine {
+            background: var(--electric-pink);
+            color: #fff;
+            border: 2px solid #000;
+        }
+        .btn-zine:hover {
+            opacity: 0.95;
+            transform: translate(-1px, -1px);
+        }
+        .footer-brand {
+            margin-top: 28px;
+            font-size: 0.75rem;
+            color: var(--text-muted);
+        }
+        .footer-brand a { color: var(--electric-pink); text-decoration: none; }
+    </style>
+</head>
+<body class="pre-download">
+    <div class="pre-download container">
+        <div class="trans-stripe">
+            <div class="trans-stripe-line blue"></div>
+            <div class="trans-stripe-line pink"></div>
+            <div class="trans-stripe-line white"></div>
+            <div class="trans-stripe-line pink"></div>
+            <div class="trans-stripe-line blue"></div>
+        </div>
+
+        <h1 class="title">{{FILENAME}}</h1>
+        <div>{{BADGE}}</div>
+
+        {{PREVIEW}}
+
+        <div class="meta-list">
+            <div class="meta-row">
+                <span class="meta-label">Tamanho:</span>
+                <span class="meta-value">{{SIZE}}</span>
+            </div>
+            <div class="meta-row">
+                <span class="meta-label">Formato:</span>
+                <span class="meta-value">{{MIME}}</span>
+            </div>
+            <div class="meta-row">
+                <span class="meta-label">Link Direto / Raw:</span>
+                <span class="meta-value">/{{SLUG}}/r</span>
+            </div>
+        </div>
+
+        <div class="actions">
+            {{ZINE}}
+            <a href="/{{SLUG}}/r" class="btn btn-download">⚡ Baixar Arquivo Cru ({{SIZE}})</a>
+        </div>
+
+        <div class="footer-brand">
+            Distribuído com amor e subversão via <a href="/">Fuxico</a>
+        </div>
+    </div>
+</body>
+</html>

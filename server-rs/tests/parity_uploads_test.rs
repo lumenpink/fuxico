@@ -37,13 +37,7 @@ impl Resp {
     }
 }
 
-fn pedido(
-    porta: u16,
-    metodo: &str,
-    caminho: &str,
-    headers: &[(&str, &str)],
-    corpo: &[u8],
-) -> Resp {
+fn pedido(porta: u16, metodo: &str, caminho: &str, headers: &[(&str, &str)], corpo: &[u8]) -> Resp {
     let mut s = TcpStream::connect(("127.0.0.1", porta)).expect("conecta");
     s.set_read_timeout(Some(Duration::from_secs(15))).unwrap();
     let mut req = format!("{metodo} {caminho} HTTP/1.1\r\nHost: paridade.local\r\n");
@@ -101,11 +95,8 @@ fn pedido(
                 .windows(2)
                 .position(|w| w == b"\r\n")
                 .expect("chunk tem fim de linha");
-            let tam = usize::from_str_radix(
-                String::from_utf8_lossy(&resto[..fim]).trim(),
-                16,
-            )
-            .unwrap_or(0);
+            let tam = usize::from_str_radix(String::from_utf8_lossy(&resto[..fim]).trim(), 16)
+                .unwrap_or(0);
             if tam == 0 {
                 break;
             }
@@ -246,15 +237,33 @@ fn paridade_uploads_e_downloads_com_o_php_real() {
     // 1. Upload sem ficha: o 401 exato do PHP nos dois.
     let sem_ficha_php = {
         let (ct, corpo) = multipart(&[], Some(("file", "hello.txt", b"Hello 0x0 protocol")));
-        pedido(porta_php, "POST", "/", &[("Content-Type", ct.as_str())], &corpo)
+        pedido(
+            porta_php,
+            "POST",
+            "/",
+            &[("Content-Type", ct.as_str())],
+            &corpo,
+        )
     };
     let sem_ficha_rs = {
         let (ct, corpo) = multipart(&[], Some(("file", "hello.txt", b"Hello 0x0 protocol")));
-        pedido(porta_rs, "POST", "/", &[("Content-Type", ct.as_str())], &corpo)
+        pedido(
+            porta_rs,
+            "POST",
+            "/",
+            &[("Content-Type", ct.as_str())],
+            &corpo,
+        )
     };
     assert_eq!(sem_ficha_php.status, 401);
-    assert_eq!(sem_ficha_rs.status, sem_ficha_php.status, "401 sem ficha: status");
-    assert_eq!(sem_ficha_rs.body, sem_ficha_php.body, "401 sem ficha: corpo");
+    assert_eq!(
+        sem_ficha_rs.status, sem_ficha_php.status,
+        "401 sem ficha: status"
+    );
+    assert_eq!(
+        sem_ficha_rs.body, sem_ficha_php.body,
+        "401 sem ficha: corpo"
+    );
 
     // 2. Upload pelo PHP com slug customizado; o RS baixa o mesmo item.
     let up_php = sobe_upload(
@@ -266,7 +275,11 @@ fn paridade_uploads_e_downloads_com_o_php_real() {
     assert_eq!(up_php.status, 200, "upload PHP: {}", up_php.texto());
     assert_eq!(up_php.texto(), "http://paridade.local/phup.txt\n");
     let xtoken_php = up_php.header("x-token");
-    assert_eq!(xtoken_php.len(), 32, "x-token do PHP tem 32 hex: {xtoken_php}");
+    assert_eq!(
+        xtoken_php.len(),
+        32,
+        "x-token do PHP tem 32 hex: {xtoken_php}"
+    );
 
     // 3. Upload pelo RS com slug customizado; o PHP baixa o mesmo item.
     let up_rs = sobe_upload(
@@ -285,29 +298,66 @@ fn paridade_uploads_e_downloads_com_o_php_real() {
         let r = pedido(porta, "GET", caminho, &[CURL], b"");
         assert_eq!(r.status, 200, "download {caminho}");
         assert_eq!(r.body, b"Hello 0x0 protocol");
-        assert!(r.header("content-type").starts_with("text/plain"), "ct: {}", r.header("content-type"));
-        assert_eq!(r.header("content-disposition"), "inline; filename=\"hello.txt\"");
+        assert!(
+            r.header("content-type").starts_with("text/plain"),
+            "ct: {}",
+            r.header("content-type")
+        );
+        assert_eq!(
+            r.header("content-disposition"),
+            "inline; filename=\"hello.txt\""
+        );
         assert_eq!(r.header("accept-ranges"), "bytes");
-        assert_eq!(r.header("content-length"), "19");
+        assert_eq!(r.header("content-length"), "18");
     }
 
     // 5. Range: os dois respondem igual para o mesmo item (criado pelo PHP).
-    for range in ["bytes=0-4", "bytes=4-", "bytes=-4", "bytes=0-18", "bytes=banana"] {
-        let a = pedido(porta_php, "GET", "/phup.txt", &[CURL, ("Range", range)], b"");
+    for range in [
+        "bytes=0-4",
+        "bytes=4-",
+        "bytes=-4",
+        "bytes=0-17",
+        "bytes=banana",
+    ] {
+        let a = pedido(
+            porta_php,
+            "GET",
+            "/phup.txt",
+            &[CURL, ("Range", range)],
+            b"",
+        );
         let b = pedido(porta_rs, "GET", "/phup.txt", &[CURL, ("Range", range)], b"");
-        assert_eq!(a.status, b.status, "range {range}: status PHP {} x RS {}", a.status, b.status);
+        assert_eq!(
+            a.status, b.status,
+            "range {range}: status PHP {} x RS {}",
+            a.status, b.status
+        );
         assert_eq!(a.body, b.body, "range {range}: corpo");
-        assert_eq!(a.header("content-range"), b.header("content-range"), "range {range}: content-range");
-        assert_eq!(a.header("content-length"), b.header("content-length"), "range {range}: content-length");
+        assert_eq!(
+            a.header("content-range"),
+            b.header("content-range"),
+            "range {range}: content-range"
+        );
+        assert_eq!(
+            a.header("content-length"),
+            b.header("content-length"),
+            "range {range}: content-length"
+        );
     }
-    let r206 = pedido(porta_rs, "GET", "/phup.txt", &[CURL, ("Range", "bytes=0-4")], b"");
+    let r206 = pedido(
+        porta_rs,
+        "GET",
+        "/phup.txt",
+        &[CURL, ("Range", "bytes=0-4")],
+        b"",
+    );
     assert_eq!(r206.status, 206);
     assert_eq!(r206.body, b"Hello");
-    assert_eq!(r206.header("content-range"), "bytes 0-4/19");
-    for range in ["bytes=0-19", "bytes=19-20", "bytes=9-4"] {
+    assert_eq!(r206.header("content-range"), "bytes 0-4/18");
+    for range in ["bytes=0-18", "bytes=18-20", "bytes=9-4"] {
         let b = pedido(porta_rs, "GET", "/phup.txt", &[CURL, ("Range", range)], b"");
         assert_eq!(b.status, 416, "range {range} devia ser 416");
-        assert_eq!(b.header("content-range"), "bytes */19");
+        assert_eq!(b.header("content-range"), "bytes */18");
     }
 
     // 6. Sub-rota raw com nome amigável: disposition usa o nome do fim.
@@ -315,22 +365,61 @@ fn paridade_uploads_e_downloads_com_o_php_real() {
     let raw_php = pedido(porta_php, "GET", "/phup/raw/amigavel.txt", &[CURL], b"");
     assert_eq!(raw_rs.status, 200);
     assert_eq!(raw_rs.body, raw_php.body);
-    assert_eq!(raw_rs.header("content-disposition"), raw_php.header("content-disposition"));
+    assert_eq!(
+        raw_rs.header("content-disposition"),
+        raw_php.header("content-disposition")
+    );
 
     // 7. Pré-download de navegador: página byte a byte (txt e png).
-    let pre_rs = pedido(porta_rs, "GET", "/phup.txt", &[("Accept", "text/html"), ("User-Agent", "Mozilla/5.0")], b"");
-    let pre_php = pedido(porta_php, "GET", "/phup.txt", &[("Accept", "text/html"), ("User-Agent", "Mozilla/5.0")], b"");
+    let pre_rs = pedido(
+        porta_rs,
+        "GET",
+        "/phup.txt",
+        &[("Accept", "text/html"), ("User-Agent", "Mozilla/5.0")],
+        b"",
+    );
+    let pre_php = pedido(
+        porta_php,
+        "GET",
+        "/phup.txt",
+        &[("Accept", "text/html"), ("User-Agent", "Mozilla/5.0")],
+        b"",
+    );
     assert_eq!(pre_rs.status, 200);
     assert_eq!(pre_rs.body, pre_php.body, "pré-download txt difere");
-    let png: [u8; 24] = [137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1];
-    let up_png = sobe_upload(porta_rs, &[("customName", "foto.png")], Some(("file", "foto.png", &png)), &[]);
+    let png: [u8; 24] = [
+        137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1,
+    ];
+    let up_png = sobe_upload(
+        porta_rs,
+        &[("customName", "foto.png")],
+        Some(("file", "foto.png", &png)),
+        &[],
+    );
     assert_eq!(up_png.status, 200, "upload png RS: {}", up_png.texto());
-    let pre_png_rs = pedido(porta_rs, "GET", "/foto.png", &[("Accept", "text/html"), ("User-Agent", "Mozilla/5.0")], b"");
-    let pre_png_php = pedido(porta_php, "GET", "/foto.png", &[("Accept", "text/html"), ("User-Agent", "Mozilla/5.0")], b"");
+    let pre_png_rs = pedido(
+        porta_rs,
+        "GET",
+        "/foto.png",
+        &[("Accept", "text/html"), ("User-Agent", "Mozilla/5.0")],
+        b"",
+    );
+    let pre_png_php = pedido(
+        porta_php,
+        "GET",
+        "/foto.png",
+        &[("Accept", "text/html"), ("User-Agent", "Mozilla/5.0")],
+        b"",
+    );
     assert_eq!(pre_png_rs.body, pre_png_php.body, "pré-download png difere");
 
     // 8. Oneshot: sobe no RS, queima na primeira leitura (no PHP), some nos dois.
-    let up_one = sobe_upload(porta_rs, &[("customName", "queima.txt"), ("oneshot", "true")], Some(("file", "queima.txt", b"segredo")), &[]);
+    let up_one = sobe_upload(
+        porta_rs,
+        &[("customName", "queima.txt"), ("oneshot", "true")],
+        Some(("file", "queima.txt", b"segredo")),
+        &[],
+    );
     assert_eq!(up_one.status, 200, "oneshot RS: {}", up_one.texto());
     let primeira = pedido(porta_php, "GET", "/queima.txt", &[CURL], b"");
     assert_eq!(primeira.status, 200);
@@ -343,37 +432,74 @@ fn paridade_uploads_e_downloads_com_o_php_real() {
     // 9. Gestão 0x0: token errado, pedido vazio, expires e delete — cruzado.
     let gestao = |porta: u16, campos: &[(&str, &str)]| {
         let (ct, corpo) = multipart(campos, None);
-        pedido(porta, "POST", "/rsup.txt", &[("Content-Type", ct.as_str())], &corpo)
+        pedido(
+            porta,
+            "POST",
+            "/rsup.txt",
+            &[("Content-Type", ct.as_str())],
+            &corpo,
+        )
     };
     let errado = gestao(porta_rs, &[("token", "token-errado"), ("delete", "")]);
     assert_eq!(errado.status, 401);
     assert_eq!(errado.texto(), "Invalid management token.\n");
     let vazio = gestao(porta_php, &[("token", xtoken_rs.as_str()), ("outro", "1")]);
     assert_eq!(vazio.status, 400);
-    assert_eq!(vazio.texto(), "Bad Request: specify 'delete' or 'expires'.\n");
+    assert_eq!(
+        vazio.texto(),
+        "Bad Request: specify 'delete' or 'expires'.\n"
+    );
     let vazio_rs = gestao(porta_rs, &[("token", xtoken_rs.as_str()), ("outro", "1")]);
     assert_eq!(vazio_rs.status, vazio.status);
     assert_eq!(vazio_rs.body, vazio.body);
-    let exp = gestao(porta_rs, &[("token", xtoken_rs.as_str()), ("expires", "48")]);
+    let exp = gestao(
+        porta_rs,
+        &[("token", xtoken_rs.as_str()), ("expires", "48")],
+    );
     assert_eq!(exp.status, 200);
     assert_eq!(exp.texto(), "Expiration updated.\n");
     // Expira no passado pelo PHP: a purga do pedido seguinte some com ele nos dois.
-    let exp_passado = gestao(porta_php, &[("token", xtoken_rs.as_str()), ("expires", "1000000000")]);
+    // 1000000001 > 1e9: o PHP lê como época em segundos (2001, passado).
+    // (1000000000 exato cairia no ramo de horas — quirk do parseExpiration.)
+    let exp_passado = gestao(
+        porta_php,
+        &[("token", xtoken_rs.as_str()), ("expires", "1000000001")],
+    );
     assert_eq!(exp_passado.status, 200);
     let sumiu = pedido(porta_rs, "GET", "/rsup.txt", &[CURL], b"");
     assert_eq!(sumiu.status, 404, "item expirado some na purga");
 
     // 10. DELETE rustypaste: X-Token do item, ficha mestre e token errado.
-    let del_errado = pedido(porta_rs, "DELETE", "/phup.txt", &[("Authorization", "Bearer nao-e-o-token")], b"");
+    let del_errado = pedido(
+        porta_rs,
+        "DELETE",
+        "/phup.txt",
+        &[("Authorization", "Bearer nao-e-o-token")],
+        b"",
+    );
     assert_eq!(del_errado.status, 401);
     assert_eq!(del_errado.texto(), "Unauthorized\n");
-    let del_rs = pedido(porta_rs, "DELETE", "/phup.txt", &[("Authorization", &format!("Bearer {xtoken_php}"))], b"");
+    let del_rs = pedido(
+        porta_rs,
+        "DELETE",
+        "/phup.txt",
+        &[("Authorization", &format!("Bearer {xtoken_php}"))],
+        b"",
+    );
     assert_eq!(del_rs.status, 200);
     assert_eq!(del_rs.texto(), "File deleted.\n");
-    assert_eq!(pedido(porta_php, "GET", "/phup.txt", &[CURL], b"").status, 404);
+    assert_eq!(
+        pedido(porta_php, "GET", "/phup.txt", &[CURL], b"").status,
+        404
+    );
 
     // 11. Shorten nativo: cria no RS, redireciona nos dois.
-    let short = sobe_upload(porta_rs, &[("shorten", "https://example.com/"), ("customName", "link1")], None, &[]);
+    let short = sobe_upload(
+        porta_rs,
+        &[("shorten", "https://example.com/"), ("customName", "link1")],
+        None,
+        &[],
+    );
     assert_eq!(short.status, 200, "shorten RS: {}", short.texto());
     assert_eq!(short.texto(), "http://paridade.local/link1\n");
     for porta in [porta_rs, porta_php] {
@@ -384,28 +510,80 @@ fn paridade_uploads_e_downloads_com_o_php_real() {
 
     // 12. Erros de validação de upload: iguais nos dois.
     for (nome, campos, arquivo, esperado) in [
-        ("exe", vec![], Some(("file", "mal.exe", &b"MZ"[..])), "Error: Disallowed file extension: .exe\n"),
-        ("vazio", vec![], Some(("file", "vazio.txt", &b""[..])), "Error: File is empty\n"),
-        ("sem arquivo", vec![], None, "Bad Request: No file or URL provided.\n"),
-        ("nome reservado", vec![("customName", "list")], Some(("file", "hello.txt", &b"oi"[..])), "Error: Name 'list' is already taken or invalid.\n"),
+        (
+            "exe",
+            vec![],
+            Some(("file", "mal.exe", &b"MZ"[..])),
+            "Error: Disallowed file extension: .exe\n",
+        ),
+        (
+            "vazio",
+            vec![],
+            Some(("file", "vazio.txt", &b""[..])),
+            "Error: File is empty\n",
+        ),
+        (
+            "sem arquivo",
+            vec![],
+            None,
+            "Bad Request: No file or URL provided.\n",
+        ),
+        (
+            "nome reservado",
+            vec![("customName", "list")],
+            Some(("file", "hello.txt", &b"oi"[..])),
+            "Error: Name 'list' is already taken or invalid.\n",
+        ),
     ] {
-        let a = sobe_upload(porta_php, &campos.iter().map(|(a, b)| (*a, *b)).collect::<Vec<_>>(), arquivo, &[]);
-        let b = sobe_upload(porta_rs, &campos.iter().map(|(a, b)| (*a, *b)).collect::<Vec<_>>(), arquivo, &[]);
+        let a = sobe_upload(
+            porta_php,
+            &campos.iter().map(|(a, b)| (*a, *b)).collect::<Vec<_>>(),
+            arquivo,
+            &[],
+        );
+        let b = sobe_upload(
+            porta_rs,
+            &campos.iter().map(|(a, b)| (*a, *b)).collect::<Vec<_>>(),
+            arquivo,
+            &[],
+        );
         assert_eq!(a.status, b.status, "erro {nome}: status");
         assert_eq!(b.texto(), esperado, "erro {nome}: corpo RS");
         assert_eq!(a.body, b.body, "erro {nome}: corpo difere");
     }
 
     // 13. /list autenticada com itens: o JSON é o mesmo nos dois.
-    let up_list = sobe_upload(porta_rs, &[("customName", "listado.txt")], Some(("file", "listado.txt", b"na lista")), &[]);
+    let up_list = sobe_upload(
+        porta_rs,
+        &[("customName", "listado.txt")],
+        Some(("file", "listado.txt", b"na lista")),
+        &[],
+    );
     assert_eq!(up_list.status, 200);
-    let _ = sobe_upload(porta_php, &[("customName", "fora.txt"), ("oneshot", "true")], Some(("file", "fora.txt", b"oneshot fora")), &[]);
+    let _ = sobe_upload(
+        porta_php,
+        &[("customName", "fora.txt"), ("oneshot", "true")],
+        Some(("file", "fora.txt", b"oneshot fora")),
+        &[],
+    );
     let lista_php = pedido(porta_php, "GET", "/list", &[AUTH], b"");
     let lista_rs = pedido(porta_rs, "GET", "/list", &[AUTH], b"");
     assert_eq!(lista_php.status, 200);
-    assert_eq!(lista_rs.body, lista_php.body, "/list difere:\nPHP {}\nRS {}", lista_php.texto(), lista_rs.texto());
-    assert!(lista_rs.texto().contains("\"file_name\": \"listado.txt\""), "/list contém o item");
-    assert!(!lista_rs.texto().contains("fora.txt"), "/list não contém oneshot");
+    assert_eq!(
+        lista_rs.body,
+        lista_php.body,
+        "/list difere:\nPHP {}\nRS {}",
+        lista_php.texto(),
+        lista_rs.texto()
+    );
+    assert!(
+        lista_rs.texto().contains("\"file_name\": \"listado.txt\""),
+        "/list contém o item"
+    );
+    assert!(
+        !lista_rs.texto().contains("fora.txt"),
+        "/list não contém oneshot"
+    );
 
     // 14. DELETE com a ficha mestre sobre item do RS, conferido no PHP.
     let del_mestre = pedido(porta_php, "DELETE", "/listado.txt", &[AUTH], b"");
