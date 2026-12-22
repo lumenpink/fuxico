@@ -24,7 +24,7 @@ fn xlsx_basica() -> Vec<u8> {
     let mut p = Planilha::nova("dezembro").unwrap();
     p.definir_celula(0, 1, 1, "<script>alert(1)</script>")
         .unwrap();
-    p.definir_celula(0, 1, 2, "2500").unwrap();
+    p.definir_celula(0, 1, 2, "2.500,00").unwrap();
     p.definir_celula(0, 2, 1, "344,65").unwrap();
     p.definir_celula(0, 3, 1, "=B1+A2").unwrap();
     p.salvar_xlsx_bytes().unwrap()
@@ -43,9 +43,14 @@ fn xlsx_truncada() -> Vec<u8> {
     p.salvar_xlsx_bytes().unwrap()
 }
 
-/// Planilha sem célula nenhuma: a aba sai vazia no fragmento.
+/// Planilha recém-criada, sem célula preenchida: a dimensão que a
+/// engine reporta é 1×1 (A1), e o fragmento é a tabela de uma célula
+/// vazia — conferido contra o binário de referência.
 fn xlsx_vazia() -> Vec<u8> {
-    Planilha::nova("vazia").unwrap().salvar_xlsx_bytes().unwrap()
+    Planilha::nova("vazia")
+        .unwrap()
+        .salvar_xlsx_bytes()
+        .unwrap()
 }
 
 /// O binário de referência: `JOAJU_PLANILHAS_BIN`, senão
@@ -137,7 +142,9 @@ fn comportamento_ancora_escape_formato_e_truncamento() {
 
     let fragmento = renderer.render_fragment(&xlsx_basica()).unwrap();
     assert!(fragmento.starts_with("<div class=\"planilha\">\n"));
-    assert!(fragmento.contains("<h2>dezembro</h2>"));
+    // A aba gerada pela API da crate chama-se Sheet1 (o nome de
+    // `Planilha::nova` é o do caderno, não o da aba).
+    assert!(fragmento.contains("<h2>Sheet1</h2>"));
     // Conteúdo de terceiro escapa sempre (spec 67).
     assert!(fragmento.contains("&lt;script&gt;alert(1)&lt;/script&gt;"));
     assert!(!fragmento.contains("<script>alert(1)</script>"));
@@ -152,7 +159,7 @@ fn comportamento_ancora_escape_formato_e_truncamento() {
     assert!(truncada.contains("1 coluna(s) fora da exibição;"));
 
     let vazia = renderer.render_fragment(&xlsx_vazia()).unwrap();
-    assert!(vazia.contains("Aba vazia."));
+    assert!(vazia.contains("<tr><td></td></tr>"));
 }
 
 #[test]
