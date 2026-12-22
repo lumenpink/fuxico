@@ -365,6 +365,62 @@ mod tests {
     }
 
     #[test]
+    fn expiracao_unidades_e_bordas() {
+        let agora = 1_700_000_000;
+        assert_eq!(parse_expiration(Some("30s"), agora), Some(agora + 30));
+        assert_eq!(parse_expiration(Some("3secs"), agora), Some(agora + 3));
+        assert_eq!(parse_expiration(Some("5min"), agora), Some(agora + 300));
+        assert_eq!(parse_expiration(Some("1w"), agora), Some(agora + 604_800));
+        assert_eq!(
+            parse_expiration(Some("2weeks"), agora),
+            Some(agora + 1_209_600)
+        );
+        assert_eq!(
+            parse_expiration(Some("1y"), agora),
+            Some(agora + 31_536_000)
+        );
+        assert_eq!(parse_expiration(Some("1h30m"), agora), None);
+        assert_eq!(parse_expiration(Some("-5"), agora), None);
+        assert_eq!(parse_expiration(Some("0.5"), agora), Some(agora + 1800));
+        assert_eq!(
+            parse_expiration(Some("1e3"), agora),
+            Some(agora + 3_600_000)
+        );
+        assert_eq!(parse_expiration(Some("12a"), agora), None);
+        // Milissegundos com meio: round do PHP é metade pra longe de zero.
+        assert_eq!(
+            parse_expiration(Some("1700003600500"), agora),
+            Some(1_700_003_601)
+        );
+        assert_eq!(parse_expiration(Some("  10m  "), agora), Some(agora + 600));
+    }
+
+    #[test]
+    fn escapes_e_tamanhos_nas_bordas() {
+        assert_eq!(json_escape("\u{1}\u{8}\u{c}"), "\\u0001\\b\\f");
+        assert_eq!(json_escape("😀"), "\\ud83d\\ude00");
+        assert_eq!(json_escape("a\\b"), "a\\\\b");
+        assert_eq!(formato_tamanho(1023), "1023 B");
+        assert_eq!(formato_tamanho(1024), "1.00 KB");
+        assert_eq!(formato_tamanho(1_048_575), "1,024.00 KB");
+        assert_eq!(formato_tamanho(1_073_741_824_000), "1,000.00 GB");
+        assert_eq!(formato_tamanho(0), "0 B");
+    }
+
+    #[test]
+    fn urlencoded_como_o_php() {
+        let form = parse_corpo(
+            Some("application/x-www-form-urlencoded"),
+            "nome=Jo%C3%A3o+Silva&x=100%&y=%zz&vazio&token=abc%3D".as_bytes(),
+        );
+        assert_eq!(form.get("nome"), Some("João Silva"));
+        assert_eq!(form.get("x"), Some("100%"));
+        assert_eq!(form.get("y"), Some("%zz"));
+        assert_eq!(form.get("vazio"), Some(""));
+        assert_eq!(form.get("token"), Some("abc="));
+    }
+
+    #[test]
     fn multipart_basico() {
         let corpo = b"--abc\r\nContent-Disposition: form-data; name=\"expires\"\r\n\r\n48\r\n--abc\r\nContent-Disposition: form-data; name=\"file\"; filename=\"hello.txt\"\r\nContent-Type: text/plain\r\n\r\nconteudo\r\n--abc--\r\n";
         let form = parse_corpo(Some("multipart/form-data; boundary=abc"), corpo);
