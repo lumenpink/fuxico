@@ -133,6 +133,7 @@ fn paridade_fatia_1_com_o_php_real() {
     let _rs = Guarda(
         Command::new(env!("CARGO_BIN_EXE_fuxico-server-rs"))
             .env("FUXICO_RS_ADDR", format!("127.0.0.1:{porta_rs}"))
+            .env("FUXICO_DATA_DIR", &dados)
             .env("FUXICO_AUTH_TOKENS", "ficha-paridade")
             .stdout(Stdio::null())
             .stderr(Stdio::null())
