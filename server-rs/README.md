@@ -78,7 +78,10 @@ Da fatia 3 (#78, painel e APIs do dashboard), sobre o mesmo banco:
   é repassado fiel, 200 é fatiado na borda e sintaxe de Range quebrada
   é 416 (contrato dos tickets #64/#65/#66/#67). Itens `folder`
   ganham a página de pasta do PHP (`Views::renderFolderView`) e o
-  download `/<slug>/zip` com o mesmo ZIP (DEFLATE quando comprime).
+  download `/<slug>/zip` com as mesmas entradas e conteúdos do ZIP do
+  PHP (o carimbo DOS e o método de compressão de cada entrada podem
+  divergir: o PHP usa DEFLATE quando o conteúdo comprime, o server-rs
+  grava STORE; os arquivos extraídos são idênticos).
 
 Fora desta fatia (respondem 501 até a fatia própria): gist/zine/
 documentos Markdown renderizados/planilhas e os tipos `doc`/`gist` no
