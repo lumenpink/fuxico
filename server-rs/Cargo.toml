@@ -18,3 +18,7 @@ rand = "0.8"
 # Cliente HTTP do stream reverso do Mocambo (#78): segue o contrato do
 # `fopen` do PHP — sem seguir redirects, com timeout — sobre http e https.
 ureq = { version = "3.4", default-features = false, features = ["rustls"] }
+# Render de planilhas como biblioteca interna (#80): a crate
+# joaju-planilhas, consumida só do registro da Gambi (registro `lumen`
+# em .cargo/config.toml), nunca do crates.io.
+joaju-planilhas = { version = "=0.1.0-dev.4", registry = "lumen" }

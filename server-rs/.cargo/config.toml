@@ -1,0 +1,6 @@
+# Registro da Gambi (pacotes da casa): a crate joaju-planilhas e as
+# dependências dela (ironcalc/ironcalc_base) só saem daqui, nunca do
+# crates.io. O nome do registro é `lumen` porque as dependências da
+# própria joaju-planilhas o declaram assim (ticket #80).
+[registries.lumen]
+index = "sparse+https://gambi.2lp.in/api/packages/lumen/cargo/"
