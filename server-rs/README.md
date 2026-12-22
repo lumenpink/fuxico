@@ -173,6 +173,27 @@ contrato é, sobre o mesmo banco e a mesma pasta de arquivos:
   (fora da base: apaga o item e 410; 404/410 do upstream: apaga e
   410; outro status/falha: degrada). Ver a página não conta view
   nem queima oneshot — quem conta é o download.
+- Renderer Markdown como biblioteca (sub-fatia do #79, pouso
+  parcial como o da planilha): o `MarkdownRenderer` do PHP
+  (~2.243 linhas) vira o módulo `markdown` do server-rs —
+  `analisar` (o `parse`), `renderizar_pagina` (o `render`, com a
+  página em molde verbatim capturado da saída do PHP em
+  `assets/pagina_markdown.html`, com sentinelas) e
+  `renderizar_inline`, sem nenhuma rota nova: quem consome o
+  renderer são os fluxos doc/gist acima, que seguem pendentes
+  neste ticket e respondendo 501. Os padrões PCRE com
+  lookbehind/lookahead (`renderInline` inteiro, os splits de
+  título de callout) viram scanners manuais equivalentes, sem
+  trocar a engine de regex; cada quirk do PHP vira caso da suíte
+  `tests/parity_markdown_test.rs`, que compara **byte a byte**
+  contra o PHP real sobre um corpus representativo (frontmatter
+  YAML simples, headings e `slugify` com a transliteração do
+  `iconv //TRANSLIT` do build do PHP, listas e tarefas, tabelas,
+  blockquotes, callouts Obsidian com os splits de título, código
+  cercado e indentado, math de bloco e inline, footnotes,
+  comentários `%%`, wikilinks/embeds e diagramas Joaju via HTTP
+  contra um dublê local — inclusive o eco do payload JSON, que
+  prova a codificação `JSON_UNESCAPED_SLASHES|UNICODE`).
 
 Fora desta fatia (respondem 501 até a fatia própria):
 `POST /api/git` e Git HTTP (#81) e busca remota
