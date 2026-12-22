@@ -11,14 +11,12 @@
 //! ignora sozinha (mesmo espírito das fatias anteriores).
 
 use std::io::{Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 
-use fuxico_server_rs::markdown::{
-    analisar, renderizar_inline, renderizar_pagina, OpcoesMarkdown,
-};
+use fuxico_server_rs::markdown::{analisar, renderizar_inline, renderizar_pagina, OpcoesMarkdown};
 
 /// Opções do corpus, espelhadas pro JSON do PHP e pro
 /// `OpcoesMarkdown` do Rust.
@@ -122,8 +120,11 @@ fn php_disponivel() -> bool {
         .unwrap_or(false)
 }
 
-fn diretorio_temporario() -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("fxmd-paridade-{}", std::process::id()));
+fn diretorio_temporario(rotulo: &str) -> PathBuf {
+    // Um diretório por função de teste: as funções rodam em
+    // paralelo no mesmo processo e os arquivos de entrada/saída
+    // do executor PHP não podem colidir.
+    let dir = std::env::temp_dir().join(format!("fxmd-paridade-{}-{rotulo}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("cria diretório temporário");
     dir
 }
@@ -229,7 +230,11 @@ fn conferir(rotulo: &str, esperado: &[u8], obtido: &[u8]) {
 fn caso(dir: &Path, nome: &str, markdown: &str, opcoes: &Opcoes) {
     let (html_php, meta_php) = rodar_php(dir, "parse", opcoes, markdown);
     let analise = analisar(markdown, &opcoes.para_rust());
-    conferir(&format!("{nome}/parse-html"), &html_php, analise.html.as_bytes());
+    conferir(
+        &format!("{nome}/parse-html"),
+        &html_php,
+        analise.html.as_bytes(),
+    );
     conferir(
         &format!("{nome}/parse-meta"),
         &meta_php,
@@ -253,7 +258,7 @@ fn corpus_estrutural_byte_a_byte() {
         eprintln!("php fora do PATH: suíte de paridade markdown ignorada");
         return;
     }
-    let dir = diretorio_temporario();
+    let dir = diretorio_temporario("estrutural");
     let base = Opcoes::base();
 
     caso(
@@ -340,10 +345,17 @@ fn corpus_estrutural_byte_a_byte() {
         &base,
     );
 
+    // Footnote com id numérico puro ([^1]) NÃO entra no corpus:
+    // no PHP real, a chave "1" vira int no array de footnotes e
+    // o htmlspecialchars(int) estoura TypeError sob strict_types
+    // — o parse inteiro morre (fatal provado no executor). É um
+    // acidente do PHP, não um comportamento renderizável: o
+    // porte trata o id como texto e renderiza. Divergência
+    // declarada no pouso da sub-fatia.
     caso(
         &dir,
         "footnotes",
-        "Texto com nota[^1] e outra[^rotulo].\n\n[^1]: Conteúdo da **primeira** nota.\n[^rotulo]: Nota com rótulo\n    continuação indentada da nota\ncontinuação sem indentação\n\nParágrafo final.\n",
+        "Texto com nota[^um] e outra[^rotulo].\n\n[^um]: Conteúdo da **primeira** nota.\n[^rotulo]: Nota com rótulo\n    continuação indentada da nota\ncontinuação sem indentação\n\nParágrafo final.\n",
         &base,
     );
 
@@ -385,7 +397,7 @@ fn corpus_inline_direto() {
     if !php_disponivel() {
         return;
     }
-    let dir = diretorio_temporario();
+    let dir = diretorio_temporario("inline");
     let base = Opcoes::base();
     let com_slug = Opcoes {
         slug: Some("meudoc".to_string()),
@@ -410,7 +422,12 @@ fn corpus_inline_direto() {
         "a_b_c e _itálico_ e *outro* e **forte** __também__ ~~risco~~ ==marca== [^n1]",
         &base,
     );
-    caso_inline(&dir, "sem-fechar", "sem fechar **negrito e $quase math", &base);
+    caso_inline(
+        &dir,
+        "sem-fechar",
+        "sem fechar **negrito e $quase math",
+        &base,
+    );
     caso_inline(
         &dir,
         "wiki-e-links",
@@ -432,7 +449,7 @@ fn corpus_pagina_variantes() {
     if !php_disponivel() {
         return;
     }
-    let dir = diretorio_temporario();
+    let dir = diretorio_temporario("pagina");
     let md = "# Manifesto\n\nTexto com [[wiki]] e ![foto](img.png).\n";
 
     // Sem slug: botão de imprimir, sem base tag.
@@ -534,17 +551,13 @@ fn subir_duble() -> DubleJoaju {
                         Ok(n) => {
                             bruto.extend_from_slice(&buf[..n]);
                             if !cabecalho_pronto {
-                                if let Some(pos) = bruto
-                                    .windows(4)
-                                    .position(|w| w == b"\r\n\r\n")
-                                {
+                                if let Some(pos) = bruto.windows(4).position(|w| w == b"\r\n\r\n") {
                                     cabecalho_pronto = true;
                                     let cab = String::from_utf8_lossy(&bruto[..pos]).into_owned();
                                     for linha in cab.lines() {
                                         if let Some((k, v)) = linha.split_once(':') {
                                             if k.trim().eq_ignore_ascii_case("content-length") {
-                                                tamanho =
-                                                    v.trim().parse().unwrap_or(0);
+                                                tamanho = v.trim().parse().unwrap_or(0);
                                             }
                                         }
                                     }
@@ -566,10 +579,7 @@ fn subir_duble() -> DubleJoaju {
                 let (status, resposta) = if texto.contains("FXFALHA") {
                     (500, "{\"erro\":\"falhou\"}".to_string())
                 } else if texto.contains("FXECO") {
-                    (
-                        200,
-                        format!("{{\"html\":{}}}", escapar_json_duble(&texto)),
-                    )
+                    (200, format!("{{\"html\":{}}}", escapar_json_duble(&texto)))
                 } else if texto.contains("FXHTML") {
                     (
                         200,
@@ -611,7 +621,7 @@ fn diagramas_joaju_com_duble() {
     if !php_disponivel() {
         return;
     }
-    let dir = diretorio_temporario();
+    let dir = diretorio_temporario("diagramas");
     let duble = subir_duble();
     let com_joaju = |url: String| Opcoes {
         url_joaju: Some(url),
@@ -720,7 +730,11 @@ fn diagramas_joaju_com_duble() {
     );
     let analise = analisar(md_env, &opcoes_env.para_rust());
     std::env::remove_var("FUXICO_DISABLE_DIAGRAMS");
-    conferir("diagrama-env/parse-html", &html_php, analise.html.as_bytes());
+    conferir(
+        "diagrama-env/parse-html",
+        &html_php,
+        analise.html.as_bytes(),
+    );
     conferir(
         "diagrama-env/parse-meta",
         &meta_php,
