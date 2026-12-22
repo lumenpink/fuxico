@@ -68,7 +68,7 @@ impl PlanilhaRenderer for RenderizadorBiblioteca {
         if xlsx.is_empty() {
             return Err(RenderError::PlanilhaInvalida("planilha vazia".to_string()));
         }
-        if xlsx.len() > MAX_RENDER_BYTES {
+        if acima_do_teto(xlsx.len()) {
             return Err(RenderError::PlanilhaInvalida(format!(
                 "planilha acima do teto de {MAX_RENDER_BYTES} bytes"
             )));
@@ -77,6 +77,12 @@ impl PlanilhaRenderer for RenderizadorBiblioteca {
         let fragmento = renderizar_html(&planilha, &LimitesRender::default());
         confere_fragmento(fragmento)
     }
+}
+
+/// A entrada está acima do teto? No teto exato ainda renderiza —
+/// o PHP só recusa `strlen($bytes) > MAX_RENDER_BYTES`.
+fn acima_do_teto(tamanho: usize) -> bool {
+    tamanho > MAX_RENDER_BYTES
 }
 
 /// Os tetos do fragmento do PHP: vazio (só espaço) ou acima de
@@ -97,6 +103,29 @@ fn confere_fragmento(fragmento: String) -> Result<String, RenderError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tetos_tem_os_valores_do_php() {
+        // Os valores literais do SpreadsheetRenderer do PHP — a
+        // asserção é contra o número, não contra a expressão, para o
+        // teto não mudar em silêncio.
+        assert_eq!(MAX_RENDER_BYTES, 26_214_400);
+        assert_eq!(MAX_FRAGMENT_BYTES, 8_388_608);
+    }
+
+    #[test]
+    fn acima_do_teto_so_acima_mesmo() {
+        assert!(!acima_do_teto(0));
+        assert!(!acima_do_teto(MAX_RENDER_BYTES - 1));
+        assert!(!acima_do_teto(MAX_RENDER_BYTES));
+        assert!(acima_do_teto(MAX_RENDER_BYTES + 1));
+    }
+
+    #[test]
+    fn fragmento_no_teto_exato_passa() {
+        let no_teto = "x".repeat(MAX_FRAGMENT_BYTES);
+        assert!(confere_fragmento(no_teto).is_ok());
+    }
 
     #[test]
     fn fragmento_dentro_do_teto_passa() {
@@ -142,6 +171,18 @@ mod tests {
             RenderError::PlanilhaInvalida("x".to_string()).to_string(),
             "planilha inválida: x"
         );
+    }
+
+    #[test]
+    fn renderiza_planilha_simples_com_escape_e_formato() {
+        let mut p = joaju_planilhas::Planilha::nova("contas").unwrap();
+        p.definir_celula(0, 1, 1, "<b>negrito</b>").unwrap();
+        p.definir_celula(0, 1, 2, "2.500,00").unwrap();
+        let bytes = p.salvar_xlsx_bytes().unwrap();
+        let fragmento = RenderizadorBiblioteca.render_fragment(&bytes).unwrap();
+        assert!(fragmento.starts_with("<div class=\"planilha\">\n"));
+        assert!(fragmento.contains("&lt;b&gt;negrito&lt;/b&gt;"));
+        assert!(fragmento.contains("<td class=\"planilha-numero\">2.500,00</td>"));
     }
 
     #[test]
