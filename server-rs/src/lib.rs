@@ -13,6 +13,7 @@
 //! o #81 — essas rotas respondem 501 até a sua fatia chegar.
 
 pub mod db;
+pub mod markdown;
 pub mod mime;
 pub mod proto;
 pub mod render;

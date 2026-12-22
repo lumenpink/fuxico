@@ -66,7 +66,7 @@ pub fn eh_planilha(mime: Option<&str>, original_name: Option<&str>) -> bool {
 }
 
 /// Escape do `htmlspecialchars(..., ENT_QUOTES, 'UTF-8')` do PHP.
-fn escapar_html(texto: &str) -> String {
+pub(crate) fn escapar_html(texto: &str) -> String {
     let mut out = String::with_capacity(texto.len());
     for c in texto.chars() {
         match c {
