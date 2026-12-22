@@ -5,7 +5,7 @@ desenho #74. A regra de ouro: **a interface é a do PHP, intacta**. Mesmas
 rotas, mesmos corpos, mesmos status; a paridade é provada por testes contra
 o PHP real, não por promessa.
 
-Estado: fatias 1 (#76), 2 (#77) e 3 (#78) cobertas. Da fatia 1: raiz (banner de
+Estado: fatias 1 (#76), 2 (#77), 3 (#78) e 4 (#80) cobertas. Da fatia 1: raiz (banner de
 texto e Web UI em pt/en, com modo público e tamanho máximo da
 configuração), 401 do `/list`, 404 de item e de card OG, 405 na raiz.
 
@@ -83,6 +83,34 @@ Da fatia 3 (#78, painel e APIs do dashboard), sobre o mesmo banco:
   divergir: o PHP usa DEFLATE quando o conteúdo comprime, o server-rs
   grava STORE; os arquivos extraídos são idênticos).
 
+Da fatia 4 (#80, integração joaju-planilhas como biblioteca interna —
+ponto tipado), o render de planilhas ganha o ponto de integração que a
+fatia de planilhas (#79) vai ligar à página:
+
+- `src/render.rs` é o contrato: a trait `PlanilhaRenderer`
+  (`render_fragment(&self, xlsx: &[u8]) -> Result<String, RenderError>`)
+  e os tetos do PHP (`SpreadsheetRenderer`): entrada vazia ou acima de
+  25 MiB e fragmento acima de 8 MiB devolvem
+  `RenderError::PlanilhaInvalida` — quem chama degrada para o
+  pré-download, como o PHP degrada quando o render devolve `null`.
+- A implementação é a biblioteca: `RenderizadorBiblioteca` abre os
+  bytes com a crate `joaju-planilhas` (`Planilha::abrir_xlsx_bytes`,
+  com o nome `planilha`, como o CLI de referência) e renderiza com
+  `renderizar_html` nos `LimitesRender` padrão da crate (500 linhas ×
+  50 colunas por aba, com aviso de truncamento) — o mesmo fragmento
+  escapado que o binário `joaju-planilhas render` escreve no stdout e
+  que o PHP injeta na página do share (#67). Nada de processo externo
+  no server-rs: `FUXICO_PLANILHA_BIN` é coisa do PHP.
+- A crate é consumida **só do registro da Gambi**: o
+  `server-rs/.cargo/config.toml` declara `[registries.lumen]`
+  (`sparse+https://gambi.2lp.in/api/packages/lumen/cargo/`) e o
+  `Cargo.toml` pede `joaju-planilhas = { version = "=0.1.0-dev.4", registry = "lumen" }`
+  — nunca do crates.io. O nome do registro é `lumen` porque as
+  dependências da própria crate (`ironcalc`/`ironcalc_base`) o
+  declaram assim. A prova está em `tests/parity_planilha_test.rs`:
+  fragmento da biblioteca byte a byte igual ao do binário de
+  referência sobre planilhas geradas pela API da crate.
+
 Fora desta fatia (respondem 501 até a fatia própria): gist/zine/
 documentos Markdown renderizados/planilhas e os tipos `doc`/`gist` no
 download, `POST /api/gist` e `POST /api/git` (#79/#81), Git HTTP
@@ -90,6 +118,8 @@ download, `POST /api/gist` e `POST /api/git` (#79/#81), Git HTTP
 documentos Markdown no `PATCH /api/items/<slug>` (a atualização de
 parâmetros, tipo e conteúdo é aplicada; a regeneração do HTML assado
 do documento é da fatia #79, junto da renderização de Markdown).
+A página de planilha compartilhada também é do #79: ela passa a
+chamar o ponto tipado desta fatia.
 Upload com marca de documento (`doc`/`render`/`type=doc`) ainda
 diverge: o server-rs o guarda como arquivo comum até a fatia #79
 portar a renderização de documentos.
@@ -110,8 +140,13 @@ Configuração pelas mesmas variáveis do PHP (`FUXICO_PUBLIC_MODE`,
 Testes:
 
 ```sh
-cargo test            # unitários + paridade (fatias 1, 2 e 3)
+cargo test            # unitários + paridade (fatias 1, 2, 3 e o ponto de planilhas)
 cargo test --test parity_test   # paridade da fatia 1 contra o PHP real (pede php no PATH)
 cargo test --test parity_uploads_test   # paridade da fatia 2 (uploads/downloads)
 cargo test --test parity_api_test   # paridade da fatia 3 (painel, APIs e share do Mocambo)
+cargo test --test parity_planilha_test   # ponto tipado do render (#80): biblioteca × binário de referência (JOAJU_PLANILHAS_BIN aponta outro binário)
 ```
+
+A primeira compilação baixa a `joaju-planilhas` (e o IronCalc dela)
+do registro da Gambi declarado em `.cargo/config.toml` — é a única
+dependência fora do crates.io.

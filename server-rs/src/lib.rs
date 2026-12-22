@@ -7,9 +7,10 @@
 //!
 //! Fatias cobertas: raiz (banner e Web UI), uploads e downloads com
 //! gestão 0x0/rustypaste e `/list` autenticada (#77), painel e APIs do
-//! dashboard com a integração Mocambo (#78). Gist/zine/planilhas são o
-//! #79 e Git HTTP o #81 — essas rotas respondem 501 até a sua fatia
-//! chegar.
+//! dashboard com a integração Mocambo (#78) e o ponto tipado do render
+//! de planilhas sobre a biblioteca joaju-planilhas (#80, em
+//! [`render`]). Gist/zine e a página de planilhas são o #79 e Git HTTP
+//! o #81 — essas rotas respondem 501 até a sua fatia chegar.
 
 pub mod db;
 pub mod mime;
