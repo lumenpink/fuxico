@@ -531,6 +531,17 @@ impl<'a> JsonParser<'a> {
                 if self.b.get(self.i) == Some(&b'-') {
                     self.i += 1;
                 }
+                // Zero à esquerda de outro dígito é JSON inválido
+                // (`json_decode("01")` → null no PHP).
+                if self.b.get(self.i) == Some(&b'0')
+                    && self
+                        .b
+                        .get(self.i + 1)
+                        .map(|d| d.is_ascii_digit())
+                        .unwrap_or(false)
+                {
+                    return None;
+                }
                 while self.i < self.b.len()
                     && matches!(
                         self.b[self.i],
@@ -616,10 +627,33 @@ impl<'a> JsonParser<'a> {
 
 /// `number_format($v, 2)` do PHP: vírgula nos milhares, ponto decimal.
 pub fn numero_format_2(v: f64) -> String {
-    let texto = format!("{v:.2}");
+    // O `number_format` do PHP arredonda meio-para-fora sobre a
+    // representação decimal corrigida (2.675 → "2.68"); o `{:.2}` do
+    // Rust arredonda sobre o valor binário exato (→ "2.67"). Passar
+    // por 10 casas e arredondar a string espelha o PHP nos valores
+    // que as páginas exibem (tamanhos de arquivo).
+    let bruto = format!("{:.10}", v.abs());
+    let (inteiro_bruto, dec_bruto) = bruto.split_once('.').unwrap_or(("0", "0000000000"));
+    let mut inteiro: i64 = inteiro_bruto.parse().unwrap_or(0);
+    let dec = dec_bruto.as_bytes();
+    let mut centesimos = (dec[0] - b'0') as i64 * 10 + (dec[1] - b'0') as i64;
+    if dec[2] >= b'5' {
+        centesimos += 1;
+    }
+    if centesimos >= 100 {
+        centesimos -= 100;
+        inteiro += 1;
+    }
+    let texto = format!("{inteiro}.{centesimos:02}");
     let (inteiro, dec) = texto.split_once('.').unwrap_or((&texto, "00"));
-    let sinal = if inteiro.starts_with('-') { "-" } else { "" };
-    let digitos = inteiro.trim_start_matches('-');
+    // O PHP perde o sinal quando o valor arredonda para zero
+    // (`number_format(-0.004, 2)` → "0.00").
+    let sinal = if v < 0.0 && (inteiro != "0" || centesimos != 0) {
+        "-"
+    } else {
+        ""
+    };
+    let digitos = inteiro;
     let mut agrupado = String::new();
     for (i, c) in digitos.chars().enumerate() {
         if i > 0 && (digitos.len() - i) % 3 == 0 {
@@ -858,6 +892,155 @@ mod tests {
             Some(1_700_003_601)
         );
         assert_eq!(parse_expiration(Some("  10m  "), agora), Some(agora + 600));
+    }
+
+    #[test]
+    fn jsonval_get_e_casts_do_php() {
+        let obj =
+            json_parse(br#"{"a":1,"b":"x","c":null,"d":true,"e":[1,2],"f":{"g":0}}"#).unwrap();
+        assert_eq!(obj.get("a"), Some(&JsonVal::Num("1".into(), 1.0)));
+        assert_eq!(obj.get("zzz"), None);
+        assert_eq!(JsonVal::Num("1".into(), 1.0).get("a"), None);
+        assert_eq!(JsonVal::Arr(vec![]).get("a"), None);
+        // php_string
+        assert_eq!(JsonVal::Null.php_string(), "");
+        assert_eq!(JsonVal::Bool(true).php_string(), "1");
+        assert_eq!(JsonVal::Bool(false).php_string(), "");
+        assert_eq!(JsonVal::Num("42".into(), 42.0).php_string(), "42");
+        assert_eq!(JsonVal::Num("1.5".into(), 1.5).php_string(), "1.5");
+        assert_eq!(JsonVal::Num("100.0".into(), 100.0).php_string(), "100");
+        assert_eq!(JsonVal::Num("1e3".into(), 1000.0).php_string(), "1000");
+        assert_eq!(JsonVal::Str("txt".into()).php_string(), "txt");
+        assert_eq!(JsonVal::Arr(vec![]).php_string(), "Array");
+        assert_eq!(JsonVal::Obj(vec![]).php_string(), "Array");
+        // php_int
+        assert_eq!(JsonVal::Null.php_int(), 0);
+        assert_eq!(JsonVal::Bool(true).php_int(), 1);
+        assert_eq!(JsonVal::Bool(false).php_int(), 0);
+        assert_eq!(JsonVal::Num("3.9".into(), 3.9).php_int(), 3);
+        assert_eq!(JsonVal::Num("-3.9".into(), -3.9).php_int(), -3);
+        assert_eq!(JsonVal::Str("12x".into()).php_int(), 12);
+        assert_eq!(JsonVal::Str("x".into()).php_int(), 0);
+        assert_eq!(JsonVal::Arr(vec![JsonVal::Null]).php_int(), 0);
+        // php_nao_vazio (!empty)
+        assert!(!JsonVal::Null.php_nao_vazio());
+        assert!(!JsonVal::Bool(false).php_nao_vazio());
+        assert!(JsonVal::Bool(true).php_nao_vazio());
+        assert!(!JsonVal::Num("0".into(), 0.0).php_nao_vazio());
+        assert!(!JsonVal::Num("0.0".into(), 0.0).php_nao_vazio());
+        assert!(JsonVal::Num("0.5".into(), 0.5).php_nao_vazio());
+        assert!(!JsonVal::Str("".into()).php_nao_vazio());
+        assert!(!JsonVal::Str("0".into()).php_nao_vazio());
+        assert!(JsonVal::Str("00".into()).php_nao_vazio());
+        assert!(JsonVal::Str("a".into()).php_nao_vazio());
+        assert!(!JsonVal::Arr(vec![]).php_nao_vazio());
+        assert!(JsonVal::Arr(vec![JsonVal::Null]).php_nao_vazio());
+        assert!(!JsonVal::Obj(vec![]).php_nao_vazio());
+        assert!(JsonVal::Obj(vec![("k".into(), JsonVal::Null)]).php_nao_vazio());
+    }
+
+    #[test]
+    fn jsonval_encode_como_o_php() {
+        assert_eq!(JsonVal::Null.php_encode(), "null");
+        assert_eq!(JsonVal::Bool(true).php_encode(), "true");
+        assert_eq!(JsonVal::Bool(false).php_encode(), "false");
+        assert_eq!(JsonVal::Num("42".into(), 42.0).php_encode(), "42");
+        assert_eq!(JsonVal::Num("100.0".into(), 100.0).php_encode(), "100.0");
+        assert_eq!(JsonVal::Num("1.5".into(), 1.5).php_encode(), "1.5");
+        assert_eq!(JsonVal::Str("a/b\"c".into()).php_encode(), "\"a\\/b\\\"c\"");
+        assert_eq!(
+            JsonVal::Arr(vec![JsonVal::Num("1".into(), 1.0), JsonVal::Null]).php_encode(),
+            "[1,null]"
+        );
+        let obj = JsonVal::Obj(vec![
+            ("b".into(), JsonVal::Num("2".into(), 2.0)),
+            ("a".into(), JsonVal::Str("é".into())),
+        ]);
+        assert_eq!(obj.php_encode(), "{\"b\":2,\"a\":\"\\u00e9\"}");
+        assert_eq!(JsonVal::Obj(vec![]).php_encode(), "{}");
+        assert_eq!(JsonVal::Arr(vec![]).php_encode(), "[]");
+    }
+
+    #[test]
+    fn json_parse_aceita_e_recusa_como_o_php() {
+        assert_eq!(
+            json_parse(b"  { \"a\" : [1, 2.5, null, true, \"x\\u0041\"] } "),
+            Some(JsonVal::Obj(vec![(
+                "a".into(),
+                JsonVal::Arr(vec![
+                    JsonVal::Num("1".into(), 1.0),
+                    JsonVal::Num("2.5".into(), 2.5),
+                    JsonVal::Null,
+                    JsonVal::Bool(true),
+                    JsonVal::Str("xA".into()),
+                ])
+            )]))
+        );
+        assert_eq!(json_parse(b"[]"), Some(JsonVal::Arr(vec![])));
+        assert_eq!(json_parse(b"{}"), Some(JsonVal::Obj(vec![])));
+        assert_eq!(json_parse(b"\"solto\""), Some(JsonVal::Str("solto".into())));
+        assert_eq!(json_parse(b"-12"), Some(JsonVal::Num("-12".into(), -12.0)));
+        assert_eq!(json_parse(b"false"), Some(JsonVal::Bool(false)));
+        assert_eq!(json_parse(b"null"), Some(JsonVal::Null));
+        assert_eq!(
+            json_parse(b"\"a\\nb\\t\\r\\f\\b\\/\\\\\\\"\\u00e9\\ud83d\\ude00\""),
+            Some(JsonVal::Str("a\nb\t\r\u{c}\u{8}/\\\"é😀".into()))
+        );
+        assert_eq!(json_parse(b"\"a\\xb\""), None);
+        assert_eq!(json_parse(b"01"), None);
+        assert_eq!(json_parse(b"1e"), None);
+        assert_eq!(json_parse(b".5"), None);
+        assert_eq!(json_parse(b"+1"), None);
+        assert_eq!(json_parse(b""), None);
+        assert_eq!(json_parse(b"{"), None);
+        assert_eq!(json_parse(b"[1,"), None);
+        assert_eq!(json_parse(b"{'a':1}"), None);
+        assert_eq!(json_parse(b"{\"a\":}"), None);
+        assert_eq!(json_parse(b"{\"a\":1} resto"), None);
+        assert_eq!(json_parse(b"nul"), None);
+        assert_eq!(json_parse(b"[1 2]"), None);
+    }
+
+    #[test]
+    fn php_int_str_nas_bordas() {
+        assert_eq!(php_int_str("42"), 42);
+        assert_eq!(php_int_str("  -17xyz"), -17);
+        assert_eq!(php_int_str("+8"), 8);
+        assert_eq!(php_int_str("abc"), 0);
+        assert_eq!(php_int_str(""), 0);
+        assert_eq!(php_int_str("-"), 0);
+        assert_eq!(php_int_str("1e3"), 1);
+        assert_eq!(php_int_str("007"), 7);
+        assert_eq!(php_int_str("99999999999999999999"), i64::MAX);
+        assert_eq!(php_int_str("-99999999999999999999"), i64::MIN);
+    }
+
+    #[test]
+    fn numero_format_2_casos() {
+        assert_eq!(numero_format_2(0.0), "0.00");
+        assert_eq!(numero_format_2(1.5), "1.50");
+        assert_eq!(numero_format_2(1024.0), "1,024.00");
+        assert_eq!(numero_format_2(1234567.891), "1,234,567.89");
+        assert_eq!(numero_format_2(2.675), "2.68");
+        assert_eq!(numero_format_2(1.005), "1.01");
+        assert_eq!(numero_format_2(0.125), "0.13");
+        assert_eq!(numero_format_2(0.005), "0.01");
+        assert_eq!(numero_format_2(999.999), "1,000.00");
+        assert_eq!(numero_format_2(1000000.0), "1,000,000.00");
+        assert_eq!(numero_format_2(-1.5), "-1.50");
+        assert_eq!(numero_format_2(-0.004), "0.00");
+        assert_eq!(numero_format_2(-0.5), "-0.50");
+    }
+
+    #[test]
+    fn crc32_vetores_do_php() {
+        assert_eq!(crc32(b""), 0);
+        assert_eq!(crc32(b"a"), 3904355907);
+        assert_eq!(crc32(b"abc"), 891568578);
+        assert_eq!(
+            crc32(b"The quick brown fox jumps over the lazy dog"),
+            1095738169
+        );
     }
 
     #[test]
