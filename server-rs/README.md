@@ -5,7 +5,10 @@ desenho #74. A regra de ouro: **a interface é a do PHP, intacta**. Mesmas
 rotas, mesmos corpos, mesmos status; a paridade é provada por testes contra
 o PHP real, não por promessa.
 
-Estado: fatias 1 (#76), 2 (#77), 3 (#78), 4 (#80) e 5 (#79) cobertas. Da fatia 1: raiz (banner de
+Estado: fatias 1 (#76), 2 (#77), 3 (#78) e 4 (#80) cobertas. A
+fatia 5 (#79) está **em andamento**: a página de planilha
+compartilhada está entregue e provada; gist e zine/markdown seguem
+o contrato abaixo e respondem 501 até o porte pousar. Da fatia 1: raiz (banner de
 texto e Web UI em pt/en, com modo público e tamanho máximo da
 configuração), 401 do `/list`, 404 de item e de card OG, 405 na raiz.
 
@@ -111,8 +114,9 @@ fatia de planilhas (#79) vai ligar à página:
   fragmento da biblioteca byte a byte igual ao do binário de
   referência sobre planilhas geradas pela API da crate.
 
-Da fatia 5 (#79, paridade gist, zine/markdown e planilhas), sobre o
-mesmo banco e a mesma pasta de arquivos:
+Da fatia 5 (#79, paridade gist, zine/markdown e planilhas — em
+andamento; por ora só a página de planilha, ao fim da seção), o
+contrato é, sobre o mesmo banco e a mesma pasta de arquivos:
 
 - Gists multifiles: `POST /` com `files[]` ou `type=gist`
   (`Storage::storeGistFiles` em `<slug>_gist/`, título do
@@ -157,11 +161,11 @@ mesmo banco e a mesma pasta de arquivos:
   `/<slug>/pdf` e `/<slug>.pdf` compilam via Joaju
   (`POST <FUXICO_JOAJU_URL>/compile`) com cache em `<slug>.pdf`;
   falha sem cache é o 502 exato do PHP.
-- Página de planilha compartilhada: `GET /<slug>` de `file`
-  planilha (`SpreadsheetRenderer::isSpreadsheet`: mime XLSX ou
-  extensão `.xlsx`) com Accept `text/html` de navegador serve
-  `SpreadsheetRenderer::renderPage` com o fragmento do ponto tipado
-  do #80 (`RenderizadorBiblioteca` — biblioteca interna, sem
+- Página de planilha compartilhada (**entregue**): `GET /<slug>`
+  de `file` planilha (`SpreadsheetRenderer::isSpreadsheet`: mime
+  XLSX ou extensão `.xlsx`) com Accept `text/html` de navegador
+  serve `SpreadsheetRenderer::renderPage` com o fragmento do ponto
+  tipado do #80 (`RenderizadorBiblioteca` — biblioteca interna, sem
   processo externo; a divergência de meio contra o binário do PHP é
   a decisão do #80, com o fragmento provado byte a byte). Acima do
   teto de 25 MiB, fragmento inválido ou falha de leitura degradam
