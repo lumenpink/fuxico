@@ -173,9 +173,10 @@ contrato é, sobre o mesmo banco e a mesma pasta de arquivos:
   (fora da base: apaga o item e 410; 404/410 do upstream: apaga e
   410; outro status/falha: degrada). Ver a página não conta view
   nem queima oneshot — quem conta é o download.
-- Renderer Markdown como biblioteca (sub-fatia do #79, pouso
-  parcial como o da planilha): o `MarkdownRenderer` do PHP
-  (~2.243 linhas) vira o módulo `markdown` do server-rs —
+- Renderer Markdown como biblioteca (sub-fatia do #79,
+  **entregue** em pouso parcial como o da planilha): o
+  `MarkdownRenderer` do PHP
+  (~2.243 linhas) virou o módulo `markdown` do server-rs —
   `analisar` (o `parse`), `renderizar_pagina` (o `render`, com a
   página em molde verbatim capturado da saída do PHP em
   `assets/pagina_markdown.html`, com sentinelas) e
@@ -194,6 +195,10 @@ contrato é, sobre o mesmo banco e a mesma pasta de arquivos:
   comentários `%%`, wikilinks/embeds e diagramas Joaju via HTTP
   contra um dublê local — inclusive o eco do payload JSON, que
   prova a codificação `JSON_UNESCAPED_SLASHES|UNICODE`).
+  Divergência declarada: footnote com id numérico puro (`[^1]`)
+  mata o `parse` do PHP com `TypeError` (a chave vira `int` no
+  array e o `htmlspecialchars` estoura sob `strict_types`); o
+  porte renderiza o id como texto em vez de quebrar.
 
 Fora desta fatia (respondem 501 até a fatia própria):
 `POST /api/git` e Git HTTP (#81) e busca remota
