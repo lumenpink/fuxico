@@ -15,3 +15,6 @@ axum = { version = "0.8", features = ["multipart"] }
 tokio = { version = "1", features = ["full"] }
 rusqlite = { version = "0.33", features = ["bundled"] }
 rand = "0.8"
+# Cliente HTTP do stream reverso do Mocambo (#78): segue o contrato do
+# `fopen` do PHP — sem seguir redirects, com timeout — sobre http e https.
+ureq = { version = "3.4", default-features = false, features = ["rustls"] }

@@ -6,9 +6,10 @@
 //! `tests/parity_uploads_test.rs` (fatia 2, #77).
 //!
 //! Fatias cobertas: raiz (banner e Web UI), uploads e downloads com
-//! gestão 0x0/rustypaste e `/list` autenticada (#77). Painel e APIs são
-//! o #78, gist/zine/planilhas o #79 e Git HTTP o #81 — essas rotas
-//! respondem 501 até a sua fatia chegar.
+//! gestão 0x0/rustypaste e `/list` autenticada (#77), painel e APIs do
+//! dashboard com a integração Mocambo (#78). Gist/zine/planilhas são o
+//! #79 e Git HTTP o #81 — essas rotas respondem 501 até a sua fatia
+//! chegar.
 
 pub mod db;
 pub mod mime;
@@ -22,7 +23,7 @@ use axum::{
     response::{IntoResponse, Response},
     Router,
 };
-use db::{Db, Item, NovoItem};
+use db::{Db, FiltroItens, Item, NovoItem, UsuarioCompleto};
 use proto::Formulario;
 use rand::Rng;
 use std::collections::HashMap;
@@ -56,6 +57,12 @@ pub struct Config {
     pub slug_len: usize,
     /// `FUXICO_SECRET_SLUG_LENGTH` — padrão 16.
     pub secret_slug_len: usize,
+    /// `FUXICO_MOCAMBO_SECRET` — segredo de validação da integração
+    /// Mocambo; vazio = integração fechada (fail-closed, #64).
+    pub mocambo_secret: String,
+    /// `FUXICO_MOCAMBO_STREAM_BASE_URL` — base esperada do stream
+    /// interno do Mocambo, sem barra final.
+    pub mocambo_stream_base: String,
 }
 
 impl Config {
@@ -99,6 +106,11 @@ impl Config {
             .ok()
             .and_then(|v| v.trim().parse::<usize>().ok())
             .unwrap_or(16);
+        let mocambo_secret = std::env::var("FUXICO_MOCAMBO_SECRET").unwrap_or_default();
+        let mocambo_stream_base = std::env::var("FUXICO_MOCAMBO_STREAM_BASE_URL")
+            .unwrap_or_default()
+            .trim_end_matches('/')
+            .to_string();
         Config {
             public_mode,
             max_upload_size,
@@ -111,6 +123,8 @@ impl Config {
             base_url,
             slug_len,
             secret_slug_len,
+            mocambo_secret,
+            mocambo_stream_base,
         }
     }
 
@@ -348,6 +362,7 @@ fn ficha_aceita(fichas: &[String], token: &str) -> bool {
 struct Quem {
     role: String,
     user_id: Option<String>,
+    username: String,
     is_master: bool,
 }
 
@@ -388,12 +403,14 @@ fn resolve_auth(
         return Some(Quem {
             role: "admin".into(),
             user_id: None,
+            username: "mestre".into(),
             is_master: true,
         });
     }
     db.find_user_by_token(token).map(|u| Quem {
         role: u.role,
         user_id: Some(u.id),
+        username: u.username,
         is_master: false,
     })
 }
@@ -1009,6 +1026,2060 @@ fn stream_arquivo(st: &Arc<Estado>, item: &Item, partes: &[&str], headers: &Head
     resp.into_response()
 }
 
+// ---------- painel e APIs do dashboard (#78) ----------
+
+/// O painel administrativo do PHP (`Views::renderDashboardUI`): a
+/// página é estática por idioma, à parte o `IS_PUBLIC_MODE` — por isso
+/// ela entra capturada verbatim do PHP real, como a Web UI da fatia 1.
+const PAINEL_PT: &str = include_str!("../assets/painel_pt.html");
+const PAINEL_EN: &str = include_str!("../assets/painel_en.html");
+
+fn painel_html(lang: Lang, cfg: &Config) -> String {
+    let molde = match lang {
+        Lang::Pt => PAINEL_PT,
+        Lang::En => PAINEL_EN,
+    };
+    molde.replace(
+        "{{IS_PUBLIC_MODE}}",
+        if cfg.public_mode { "true" } else { "false" },
+    )
+}
+
+/// Resposta JSON da API: corpo já montado, com ou sem `charset=UTF-8`
+/// no Content-Type — o PHP varia por endpoint e a paridade cobra.
+fn json_resp(status: StatusCode, corpo: String, com_charset: bool) -> Response {
+    let ct = if com_charset {
+        "application/json; charset=UTF-8"
+    } else {
+        "application/json"
+    };
+    Resp::nova(status, ct, corpo.into_bytes()).into_response()
+}
+
+/// `{"error": "...", "message": "..."}` com as aspas do json_encode.
+fn json_erro(erro: &str, mensagem: &str) -> String {
+    format!(
+        "{{\"error\":\"{}\",\"message\":\"{}\"}}",
+        proto::json_escape(erro),
+        proto::json_escape(mensagem)
+    )
+}
+
+/// Valor JSON citado (ou `null`), no escape padrão do json_encode.
+fn j_valor(v: Option<&str>) -> String {
+    match v {
+        Some(s) => format!("\"{}\"", proto::json_escape(s)),
+        None => "null".into(),
+    }
+}
+
+/// Um campo do corpo de um endpoint, à maneira do PHP: a fonte é o
+/// JSON decodificado ou o formulário (`$_POST`), conforme a regra do
+/// endpoint, e o campo distingue ausente de presente-nulo.
+enum Campo {
+    Ausente,
+    Json(proto::JsonVal),
+    Texto(String),
+}
+
+impl Campo {
+    fn existe(&self) -> bool {
+        !matches!(self, Campo::Ausente)
+    }
+    /// `isset($body[campo])`: presente e não nulo.
+    fn isset(&self) -> bool {
+        match self {
+            Campo::Ausente => false,
+            Campo::Json(v) => !matches!(v, proto::JsonVal::Null),
+            Campo::Texto(_) => true,
+        }
+    }
+    /// `(string)($body[campo] ?? '')`.
+    fn texto(&self) -> String {
+        match self {
+            Campo::Ausente => String::new(),
+            Campo::Json(v) => v.php_string(),
+            Campo::Texto(s) => s.clone(),
+        }
+    }
+    /// `(int)($body[campo] ?? 0)`.
+    fn inteiro(&self) -> i64 {
+        match self {
+            Campo::Ausente => 0,
+            Campo::Json(v) => v.php_int(),
+            Campo::Texto(s) => proto::php_int_str(s),
+        }
+    }
+    /// `!empty($body[campo])`.
+    fn nao_vazio(&self) -> bool {
+        match self {
+            Campo::Ausente => false,
+            Campo::Json(v) => v.php_nao_vazio(),
+            Campo::Texto(s) => !s.is_empty() && s != "0",
+        }
+    }
+    /// O valor JSON cru (para re-encodar, como o `files` do share).
+    fn json(&self) -> Option<&proto::JsonVal> {
+        match self {
+            Campo::Json(v) => Some(v),
+            _ => None,
+        }
+    }
+}
+
+/// O corpo de um endpoint da API, com a regra de fonte do PHP:
+/// `json_decode(...) ?? $_POST` (padrão), `is_array(json) ? json :
+/// $_POST` (PATCH de item) ou só JSON (share do Mocambo, que lê o
+/// corpo cru e cai em `[]`).
+struct CorpoApi {
+    fonte: FonteCorpo,
+}
+
+enum FonteCorpo {
+    Json(proto::JsonVal),
+    Form(Formulario),
+}
+
+impl CorpoApi {
+    fn novo(headers: &HeaderMap, corpo: &[u8], regra: RegraCorpo) -> CorpoApi {
+        let json = proto::json_parse(corpo);
+        let usar_json = match (&json, regra) {
+            (Some(_), RegraCorpo::Padrao) => true,
+            (Some(v), RegraCorpo::Patch) => {
+                matches!(v, proto::JsonVal::Obj(_) | proto::JsonVal::Arr(_))
+            }
+            (Some(_), RegraCorpo::SomenteJson) => true,
+            (None, RegraCorpo::SomenteJson) => true,
+            (None, _) => false,
+        };
+        if usar_json {
+            CorpoApi {
+                fonte: FonteCorpo::Json(json.unwrap_or(proto::JsonVal::Null)),
+            }
+        } else {
+            CorpoApi {
+                fonte: FonteCorpo::Form(proto::parse_corpo(
+                    headers
+                        .get(header::CONTENT_TYPE)
+                        .and_then(|v| v.to_str().ok()),
+                    corpo,
+                )),
+            }
+        }
+    }
+
+    fn campo(&self, nome: &str) -> Campo {
+        match &self.fonte {
+            FonteCorpo::Json(v) => match v.get(nome) {
+                Some(valor) => Campo::Json(valor.clone()),
+                None => Campo::Ausente,
+            },
+            FonteCorpo::Form(f) => match f.get(nome) {
+                Some(s) => Campo::Texto(s.to_string()),
+                None => Campo::Ausente,
+            },
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum RegraCorpo {
+    Padrao,
+    Patch,
+    SomenteJson,
+}
+
+/// `filter_var($v, FILTER_VALIDATE_BOOLEAN)` do PHP.
+fn filtro_bool(campo: &Campo) -> bool {
+    match campo {
+        Campo::Json(proto::JsonVal::Bool(b)) => *b,
+        Campo::Json(proto::JsonVal::Num(_, n)) => *n == 1.0,
+        Campo::Json(proto::JsonVal::Str(s)) | Campo::Texto(s) => {
+            matches!(s.to_ascii_lowercase().as_str(), "1" | "true" | "on" | "yes")
+        }
+        _ => false,
+    }
+}
+
+/// O campo é numérico no sentido do `is_numeric` do PHP? Devolve o
+/// `(int)` dele.
+fn campo_numerico(campo: &Campo) -> Option<i64> {
+    match campo {
+        Campo::Json(proto::JsonVal::Num(_, n)) => Some(*n as i64),
+        Campo::Json(proto::JsonVal::Str(s)) | Campo::Texto(s) => {
+            if proto::is_numerico(s) {
+                Some(proto::php_int_str(s))
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
+}
+
+/// Data de filtro do `listItems`: numérica vira `(int)`; texto vira
+/// `strtotime("... 00:00:00")`/`23:59:59` em UTC (o PHP da fábrica roda
+/// em UTC). Só o formato `AAAA-MM-DD` é aceito, como nas provas.
+fn ts_filtro(valor: &str, fim_do_dia: bool) -> Option<i64> {
+    let t = valor.trim();
+    if t.is_empty() {
+        return None;
+    }
+    if proto::is_numerico(t) {
+        return Some(proto::php_int_str(t));
+    }
+    let b = t.as_bytes();
+    if b.len() != 10 || b[4] != b'-' || b[7] != b'-' {
+        return None;
+    }
+    let ano: i64 = t.get(0..4)?.parse().ok()?;
+    let mes: i64 = t.get(5..7)?.parse().ok()?;
+    let dia: i64 = t.get(8..10)?.parse().ok()?;
+    if !(1..=12).contains(&mes) || !(1..=31).contains(&dia) {
+        return None;
+    }
+    // Dias desde a época (algoritmo civil de Howard Hinnant).
+    let y = if mes <= 2 { ano - 1 } else { ano };
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = y - era * 400;
+    let mp = (mes + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + dia - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let dias = era * 146097 + doe - 719468;
+    Some(dias * 86400 + if fim_do_dia { 86399 } else { 0 })
+}
+
+/// `App::handleApi` do PHP, na mesma ordem de despacho.
+#[allow(clippy::too_many_arguments)]
+async fn tratar_api(
+    st: &Arc<Estado>,
+    endpoint: &str,
+    method: &Method,
+    query: &HashMap<String, String>,
+    headers: &HeaderMap,
+    corpo: &[u8],
+) -> Response {
+    let db = &st.db;
+    let cfg = &st.cfg;
+    let form = proto::parse_corpo(
+        headers
+            .get(header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok()),
+        corpo,
+    );
+    let auth = resolve_auth(cfg, db, headers, &form, query);
+
+    // Integração Mocambo: antes do portão de autenticação comum, com
+    // a validação própria (fail-closed) do contrato #64/#65/#67.
+    if endpoint.starts_with("mocambo/") {
+        return tratar_api_mocambo(st, endpoint, method, headers, corpo);
+    }
+
+    if !cfg.public_mode && auth.is_none() {
+        return json_resp(
+            StatusCode::UNAUTHORIZED,
+            json_erro(
+                "Unauthorized",
+                "Ficha ou token de acesso inválido ou ausente. Esta rota requer autenticação.",
+            ),
+            true,
+        );
+    }
+    let eh_admin = auth.as_ref().map(|a| a.role == "admin").unwrap_or(false);
+
+    if endpoint == "me" && *method == Method::GET {
+        return match &auth {
+            Some(a) => json_resp(
+                StatusCode::OK,
+                format!(
+                    "{{\"authenticated\":true,\"role\":\"{}\",\"user_id\":{},\"username\":\"{}\",\"is_master\":{}}}",
+                    proto::json_escape(&a.role),
+                    j_valor(a.user_id.as_deref()),
+                    proto::json_escape(&a.username),
+                    a.is_master
+                ),
+                true,
+            ),
+            None => json_resp(
+                StatusCode::UNAUTHORIZED,
+                "{\"authenticated\":false,\"role\":null,\"error\":\"Unauthorized\"}".into(),
+                true,
+            ),
+        };
+    }
+
+    if endpoint == "users" && *method == Method::GET {
+        if !eh_admin {
+            return json_resp(
+                StatusCode::FORBIDDEN,
+                json_erro(
+                    "Forbidden",
+                    "403 Proibido: Apenas a fuxiqueira-mor (administradora) pode gerenciar usuárias.",
+                ),
+                true,
+            );
+        }
+        let usuarios = db.list_users();
+        let lista: Vec<String> = usuarios
+            .iter()
+            .map(|u| {
+                format!(
+                    "{{\"id\":\"{}\",\"username\":\"{}\",\"token\":\"{}\",\"role\":\"{}\",\"created_at\":{},\"items_count\":{}}}",
+                    proto::json_escape(&u.id),
+                    proto::json_escape(&u.username),
+                    proto::json_escape(&u.token),
+                    proto::json_escape(&u.role),
+                    u.created_at,
+                    u.items_count
+                )
+            })
+            .collect();
+        return json_resp(
+            StatusCode::OK,
+            format!(
+                "{{\"users\":[{}],\"total\":{}}}",
+                lista.join(","),
+                usuarios.len()
+            ),
+            true,
+        );
+    }
+
+    if endpoint == "users" && *method == Method::POST {
+        if !eh_admin {
+            return json_resp(
+                StatusCode::FORBIDDEN,
+                json_erro(
+                    "Forbidden",
+                    "403 Proibido: Apenas a fuxiqueira-mor (administradora) pode cadastrar novas fuxiqueiras.",
+                ),
+                true,
+            );
+        }
+        let corpo_api = CorpoApi::novo(headers, corpo, RegraCorpo::Padrao);
+        return criar_usuario(st, &corpo_api, None);
+    }
+
+    if let Some(id) = segmento_usuario(endpoint, "token") {
+        if *method == Method::POST {
+            if !eh_admin {
+                return json_resp(
+                    StatusCode::FORBIDDEN,
+                    json_erro(
+                        "Forbidden",
+                        "403 Proibido: Apenas a fuxiqueira-mor (administradora) pode regenerar fichas.",
+                    ),
+                    true,
+                );
+            }
+            let Some(alvo) = db.find_user_by_id(&id) else {
+                return json_resp(
+                    StatusCode::NOT_FOUND,
+                    "{\"error\":\"User not found\"}".into(),
+                    true,
+                );
+            };
+            let corpo_api = CorpoApi::novo(headers, corpo, RegraCorpo::Padrao);
+            return criar_usuario(st, &corpo_api, Some(&alvo));
+        }
+    }
+
+    if let Some(id) = segmento_usuario(endpoint, "") {
+        if *method == Method::DELETE {
+            if !eh_admin {
+                return json_resp(
+                    StatusCode::FORBIDDEN,
+                    json_erro(
+                        "Forbidden",
+                        "403 Proibido: Apenas a fuxiqueira-mor pode remover usuárias.",
+                    ),
+                    true,
+                );
+            }
+            let Some(alvo) = db.find_user_by_id(&id) else {
+                return json_resp(
+                    StatusCode::NOT_FOUND,
+                    "{\"error\":\"User not found\"}".into(),
+                    true,
+                );
+            };
+            db.delete_user(&id);
+            return json_resp(
+                StatusCode::OK,
+                format!(
+                    "{{\"success\":true,\"message\":\"{}\"}}",
+                    proto::json_escape(&format!("Fuxiqueira '{}' removida.", alvo.username))
+                ),
+                true,
+            );
+        }
+    }
+
+    // Gists e Git HTTP são as fatias #79/#81: seguem 501, como no
+    // despacho do PHP elas existem mas aqui ainda não chegaram.
+    if endpoint == "gist" && *method == Method::POST {
+        return nao_portada();
+    }
+    if endpoint == "git" && *method == Method::POST {
+        return nao_portada();
+    }
+
+    if endpoint == "stats" && *method == Method::GET {
+        let filtro_user = match &auth {
+            Some(a) if a.role == "member" => a.user_id.as_deref(),
+            _ => None,
+        };
+        let s = db.stats(filtro_user);
+        let chaves = [
+            "total_items",
+            "total_files",
+            "total_urls",
+            "total_docs",
+            "total_gists",
+            "total_gits",
+            "total_bytes",
+            "total_views",
+        ];
+        let pares: Vec<String> = chaves
+            .iter()
+            .zip(s.iter())
+            .map(|(k, v)| format!("\"{k}\":{v}"))
+            .collect();
+        return json_resp(StatusCode::OK, format!("{{{}}}", pares.join(",")), false);
+    }
+
+    if endpoint == "items" && *method == Method::GET {
+        let limite = proto::php_int_str(query.get("limit").map(|s| s.as_str()).unwrap_or("50"))
+            .clamp(1, 200);
+        let desloc =
+            proto::php_int_str(query.get("offset").map(|s| s.as_str()).unwrap_or("0")).max(0);
+        let mut user_id: Option<String> = None;
+        if let Some(a) = &auth {
+            if a.role == "member" {
+                user_id = a.user_id.clone();
+            } else if a.role == "admin" {
+                if let Some(u) = query.get("user_id") {
+                    if !u.trim().is_empty() {
+                        user_id = Some(u.clone());
+                    }
+                }
+            }
+        }
+        let filtro = FiltroItens {
+            search: query.get("search").cloned(),
+            tipo: query.get("type").cloned(),
+            user_id,
+            date_from: query
+                .get("date_from")
+                .or_else(|| query.get("from"))
+                .and_then(|v| ts_filtro(v, false)),
+            date_to: query
+                .get("date_to")
+                .or_else(|| query.get("to"))
+                .and_then(|v| ts_filtro(v, true)),
+        };
+        let total = db.count_items_filtro(&filtro);
+        let linhas = db.list_items_filtro(&filtro, limite, desloc);
+        let itens: Vec<String> = linhas
+            .iter()
+            .map(|(item, autor)| {
+                let caminho_url = if item.tipo == "file" {
+                    item.file_path
+                        .clone()
+                        .filter(|f| !f.is_empty())
+                        .unwrap_or_else(|| item.slug.clone())
+                } else {
+                    item.slug.clone()
+                };
+                format!(
+                    "{{\"id\":\"{}\",\"slug\":\"{}\",\"original_name\":{},\"type\":\"{}\",\"target_url\":{},\"file_path\":{},\"mime_type\":{},\"size\":{},\"is_oneshot\":{},\"expires_at\":{},\"created_at\":{},\"views\":{},\"user_id\":{},\"author\":{},\"url\":\"{}\"}}",
+                    proto::json_escape(&item.id),
+                    proto::json_escape(&item.slug),
+                    j_valor(item.original_name.as_deref()),
+                    proto::json_escape(&item.tipo),
+                    j_valor(item.target_url.as_deref()),
+                    j_valor(item.file_path.as_deref()),
+                    j_valor(item.mime_type.as_deref()),
+                    item.size,
+                    if item.is_oneshot { 1 } else { 0 },
+                    item.expires_at
+                        .map(|e| e.to_string())
+                        .unwrap_or_else(|| "null".into()),
+                    item.created_at,
+                    item.views,
+                    j_valor(item.user_id.as_deref()),
+                    j_valor(autor.as_deref()),
+                    proto::json_escape(&format!(
+                        "{}/{}",
+                        base_url(&st.cfg, headers),
+                        caminho_url
+                    )),
+                )
+            })
+            .collect();
+        return json_resp(
+            StatusCode::OK,
+            format!(
+                "{{\"items\":[{}],\"total\":{},\"limit\":{},\"offset\":{}}}",
+                itens.join(","),
+                total,
+                limite,
+                desloc
+            ),
+            false,
+        );
+    }
+
+    if endpoint == "items/bulk-delete" && *method == Method::POST {
+        if auth.is_none() {
+            return json_resp(
+                StatusCode::UNAUTHORIZED,
+                json_erro(
+                    "Unauthorized",
+                    "Ficha ou token de acesso inválido ou ausente para exclusão.",
+                ),
+                true,
+            );
+        }
+        if !eh_admin {
+            return json_resp(
+                StatusCode::FORBIDDEN,
+                json_erro(
+                    "Forbidden",
+                    "403 Proibido: Apenas a fuxiqueira-mor (administradora) pode realizar exclusão em massa.",
+                ),
+                true,
+            );
+        }
+        let corpo_api = CorpoApi::novo(headers, corpo, RegraCorpo::Padrao);
+        let texto_filtro = |nomes: &[&str]| -> Option<String> {
+            for nome in nomes {
+                let c = corpo_api.campo(nome);
+                if c.isset() {
+                    let t = c.texto().trim().to_string();
+                    // `!empty(...)` do PHP: "" e "0" não filtram.
+                    if !t.is_empty() && t != "0" {
+                        return Some(t);
+                    }
+                    return None;
+                }
+            }
+            None
+        };
+        let filtro = FiltroItens {
+            search: texto_filtro(&["search"]),
+            tipo: texto_filtro(&["type"]),
+            user_id: texto_filtro(&["user_id"]),
+            date_from: texto_filtro(&["date_from", "from"]).and_then(|v| ts_filtro(&v, false)),
+            date_to: texto_filtro(&["date_to", "to"]).and_then(|v| ts_filtro(&v, true)),
+        };
+        let candidatos = db.bulk_candidatos(&filtro);
+        let ids: Vec<String> = candidatos.iter().map(|i| i.id.clone()).collect();
+        for item in &candidatos {
+            st.apagar_arquivos_item(item);
+        }
+        let excluidos = db.delete_items_by_ids(&ids);
+        return json_resp(
+            StatusCode::OK,
+            format!(
+                "{{\"success\":true,\"count\":{},\"message\":\"{}\"}}",
+                excluidos,
+                proto::json_escape(&format!("{excluidos} fofocas excluídas com sucesso."))
+            ),
+            true,
+        );
+    }
+
+    if let Some(slug) = endpoint.strip_prefix("items/") {
+        if *method == Method::DELETE {
+            return excluir_item_api(st, auth.as_ref(), slug);
+        }
+        if *method == Method::PATCH || *method == Method::PUT {
+            return editar_item_api(st, auth.as_ref(), slug, headers, corpo);
+        }
+    }
+
+    json_resp(
+        StatusCode::NOT_FOUND,
+        "{\"error\":\"Not found\"}".into(),
+        false,
+    )
+}
+
+/// O `{id}` das rotas `users/{id}`/`users/{id}/token` do PHP:
+/// `[a-zA-Z0-9_-]+` ancorado. Devolve o id quando o endpoint casa.
+fn segmento_usuario(endpoint: &str, sufixo: &str) -> Option<String> {
+    let resto = endpoint.strip_prefix("users/")?;
+    let id = if sufixo.is_empty() {
+        resto
+    } else {
+        resto.strip_suffix(&format!("/{sufixo}"))?
+    };
+    if id.is_empty()
+        || !id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+    {
+        return None;
+    }
+    Some(id.to_string())
+}
+
+/// Cadastro de usuária (`POST /api/users`) e regeneração de ficha
+/// (`POST /api/users/{id}/token`): o PHP usa a mesma validação de
+/// ficha nos dois; no cadastro valida também o apelido.
+fn criar_usuario(st: &Estado, corpo_api: &CorpoApi, alvo: Option<&UsuarioCompleto>) -> Response {
+    let db = &st.db;
+    let (username, mensagem_ok) = match alvo {
+        None => {
+            let username = corpo_api.campo("username").texto().trim().to_string();
+            let valido = username.len() >= 2
+                && username.len() <= 32
+                && username
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-' || c == '.');
+            if username.is_empty() || !valido {
+                return json_resp(
+                    StatusCode::BAD_REQUEST,
+                    json_erro(
+                        "Bad Request",
+                        "Nome de fuxiqueira inválido. Deve ter entre 2 e 32 caracteres (letras, números, hífen, underline ou ponto).",
+                    ),
+                    true,
+                );
+            }
+            if db.find_user_by_username(&username).is_some() {
+                return json_resp(
+                    StatusCode::CONFLICT,
+                    json_erro(
+                        "Conflict",
+                        &format!("Já existe uma fuxiqueira cadastrada com o apelido '{username}'."),
+                    ),
+                    true,
+                );
+            }
+            let msg = format!("Fuxiqueira '{username}' cadastrada com sucesso!");
+            (username, msg)
+        }
+        Some(u) => (
+            u.username.clone(),
+            format!(
+                "Ficha da fuxiqueira '{}' atualizada com sucesso!",
+                u.username
+            ),
+        ),
+    };
+    let role = match corpo_api.campo("role") {
+        Campo::Json(proto::JsonVal::Str(s)) | Campo::Texto(s) if s == "admin" || s == "member" => s,
+        _ => "member".to_string(),
+    };
+    let ficha_bruta = corpo_api.campo("token").texto().trim().to_string();
+    let token = if !ficha_bruta.is_empty() {
+        if ficha_bruta.len() < 4 || ficha_bruta.len() > 128 {
+            return json_resp(
+                StatusCode::BAD_REQUEST,
+                json_erro(
+                    "Bad Request",
+                    "Ficha/senha inválida. Deve ter entre 4 e 128 caracteres.",
+                ),
+                true,
+            );
+        }
+        let despojada = ficha_bruta
+            .strip_prefix("Bearer ")
+            .unwrap_or(&ficha_bruta)
+            .trim();
+        let em_uso = ficha_aceita(&st.cfg.auth_tokens, despojada)
+            || db
+                .find_user_by_token(&ficha_bruta)
+                .map(|u| alvo.map(|a| a.id != u.id).unwrap_or(true))
+                .unwrap_or(false);
+        if em_uso {
+            return json_resp(
+                StatusCode::CONFLICT,
+                json_erro("Conflict", "Esta ficha/senha já está em uso."),
+                true,
+            );
+        }
+        ficha_bruta
+    } else {
+        format!("fux_{}", hex_aleatorio(16))
+    };
+    match alvo {
+        None => {
+            let id = hex_aleatorio(8);
+            let agora = agora();
+            db.create_user(&UsuarioCompleto {
+                id: id.clone(),
+                username: username.clone(),
+                token: token.clone(),
+                role: role.clone(),
+                created_at: agora,
+                items_count: 0,
+            });
+            json_resp(
+                StatusCode::CREATED,
+                format!(
+                    "{{\"success\":true,\"user\":{{\"id\":\"{}\",\"username\":\"{}\",\"token\":\"{}\",\"role\":\"{}\",\"created_at\":{}}},\"message\":\"{}\"}}",
+                    proto::json_escape(&id),
+                    proto::json_escape(&username),
+                    proto::json_escape(&token),
+                    proto::json_escape(&role),
+                    agora,
+                    proto::json_escape(&mensagem_ok)
+                ),
+                true,
+            )
+        }
+        Some(u) => {
+            db.update_user_token(&u.id, &token);
+            json_resp(
+                StatusCode::OK,
+                format!(
+                    "{{\"success\":true,\"id\":\"{}\",\"username\":\"{}\",\"token\":\"{}\",\"message\":\"{}\"}}",
+                    proto::json_escape(&u.id),
+                    proto::json_escape(&u.username),
+                    proto::json_escape(&token),
+                    proto::json_escape(&mensagem_ok)
+                ),
+                true,
+            )
+        }
+    }
+}
+
+/// `DELETE /api/items/{slug}`.
+fn excluir_item_api(st: &Estado, auth: Option<&Quem>, slug: &str) -> Response {
+    let db = &st.db;
+    let Some(quem) = auth else {
+        return json_resp(
+            StatusCode::UNAUTHORIZED,
+            json_erro(
+                "Unauthorized",
+                "Ficha ou token de acesso inválido ou ausente para exclusão.",
+            ),
+            true,
+        );
+    };
+    let Some(item) = db.find_by_slug(slug) else {
+        // O PHP não fixa Content-Type neste 404: sai o padrão
+        // `text/html; charset=UTF-8` com o corpo JSON.
+        return Resp::nova(
+            StatusCode::NOT_FOUND,
+            "text/html; charset=UTF-8",
+            "{\"error\":\"Item not found\"}".as_bytes().to_vec(),
+        )
+        .into_response();
+    };
+    if quem.role == "member" && item.user_id != quem.user_id {
+        return json_resp(
+            StatusCode::FORBIDDEN,
+            json_erro(
+                "Forbidden",
+                "403 Proibido: Você só tem permissão para excluir as suas próprias fofocas.",
+            ),
+            true,
+        );
+    }
+    st.apagar_arquivos_item(&item);
+    db.delete_by_slug(slug);
+    json_resp(StatusCode::OK, "{\"success\":true}".into(), false)
+}
+
+/// A linha inteira de um item, na ordem das colunas da tabela — o
+/// `SELECT *` do `updateItem` do PHP.
+fn item_completo_json(item: &Item) -> String {
+    let num = |v: Option<i64>| v.map(|n| n.to_string()).unwrap_or_else(|| "null".into());
+    format!(
+        "{{\"id\":\"{}\",\"slug\":\"{}\",\"original_name\":{},\"type\":\"{}\",\"target_url\":{},\"file_path\":{},\"mime_type\":{},\"size\":{},\"x_token\":\"{}\",\"is_oneshot\":{},\"max_downloads\":{},\"hash\":{},\"expires_at\":{},\"created_at\":{},\"views\":{},\"user_id\":{},\"source\":\"{}\",\"mocambo_meta\":{},\"data\":{}}}",
+        proto::json_escape(&item.id),
+        proto::json_escape(&item.slug),
+        j_valor(item.original_name.as_deref()),
+        proto::json_escape(&item.tipo),
+        j_valor(item.target_url.as_deref()),
+        j_valor(item.file_path.as_deref()),
+        j_valor(item.mime_type.as_deref()),
+        item.size,
+        proto::json_escape(&item.x_token),
+        if item.is_oneshot { 1 } else { 0 },
+        num(item.max_downloads),
+        j_valor(item.hash.as_deref()),
+        num(item.expires_at),
+        item.created_at,
+        item.views,
+        j_valor(item.user_id.as_deref()),
+        proto::json_escape(&item.source),
+        j_valor(item.mocambo_meta.as_deref()),
+        j_valor(item.data.as_deref()),
+    )
+}
+
+/// `PATCH|PUT /api/items/{slug}` — o `updateItem` do PHP.
+fn editar_item_api(
+    st: &Estado,
+    auth: Option<&Quem>,
+    slug: &str,
+    headers: &HeaderMap,
+    corpo: &[u8],
+) -> Response {
+    use db::ParamVal;
+    let db = &st.db;
+    let Some(quem) = auth else {
+        return json_resp(
+            StatusCode::UNAUTHORIZED,
+            json_erro(
+                "Unauthorized",
+                "Ficha ou token de acesso inválido ou ausente para edição.",
+            ),
+            true,
+        );
+    };
+    let Some(item) = db.find_by_slug(slug) else {
+        return json_resp(
+            StatusCode::NOT_FOUND,
+            "{\"error\":\"Item not found\"}".into(),
+            true,
+        );
+    };
+    if quem.role == "member" && item.user_id != quem.user_id {
+        return json_resp(
+            StatusCode::FORBIDDEN,
+            json_erro(
+                "Forbidden",
+                "403 Proibido: Você só tem permissão para editar as suas próprias fofocas.",
+            ),
+            true,
+        );
+    }
+    let corpo_api = CorpoApi::novo(headers, corpo, RegraCorpo::Patch);
+    let mut params: Vec<(&'static str, ParamVal)> = Vec::new();
+
+    let campo_exp = corpo_api.campo("expires_at");
+    let campo_exp = if campo_exp.existe() {
+        campo_exp
+    } else {
+        corpo_api.campo("expires")
+    };
+    if campo_exp.existe() {
+        let nulo = match &campo_exp {
+            Campo::Json(proto::JsonVal::Null) => true,
+            Campo::Json(proto::JsonVal::Str(s)) | Campo::Texto(s) => {
+                s.is_empty() || s == "never" || s == "0"
+            }
+            Campo::Json(proto::JsonVal::Num(_, n)) => *n == 0.0,
+            _ => false,
+        };
+        if nulo {
+            params.push(("expires_at", ParamVal::Nulo));
+        } else {
+            match proto::parse_expiration(Some(&campo_exp.texto()), agora()) {
+                Some(ts) => params.push(("expires_at", ParamVal::Inteiro(ts))),
+                None => params.push(("expires_at", ParamVal::Nulo)),
+            }
+        }
+    }
+
+    let campo_md = corpo_api.campo("max_downloads");
+    if campo_md.existe() {
+        let v = campo_md.inteiro();
+        if matches!(campo_md, Campo::Json(proto::JsonVal::Null)) || v <= 0 {
+            params.push(("max_downloads", ParamVal::Nulo));
+        } else {
+            params.push(("max_downloads", ParamVal::Inteiro(v)));
+        }
+    }
+
+    let campo_os = corpo_api.campo("is_oneshot");
+    if campo_os.existe() {
+        params.push((
+            "is_oneshot",
+            ParamVal::Inteiro(if filtro_bool(&campo_os) { 1 } else { 0 }),
+        ));
+    }
+
+    for (campo_nome, coluna) in [
+        ("original_name", "original_name"),
+        ("target_url", "target_url"),
+    ] {
+        let c = corpo_api.campo(campo_nome);
+        if c.existe() {
+            let t = c.texto().trim().to_string();
+            if t.is_empty() {
+                params.push((coluna, ParamVal::Nulo));
+            } else {
+                params.push((coluna, ParamVal::Texto(t)));
+            }
+        }
+    }
+
+    let recalc = corpo_api.campo("recalculate_hash");
+    let file_path = item.file_path.clone().filter(|f| !f.is_empty());
+    if recalc.nao_vazio() && file_path.is_some() {
+        let caminho = st.caminho_arquivo(file_path.as_deref().unwrap());
+        if caminho.exists() {
+            if let Ok(bytes) = std::fs::read(&caminho) {
+                params.push(("hash", ParamVal::Texto(proto::sha256_hex(&bytes))));
+            }
+        }
+    } else if corpo_api.campo("hash").existe() {
+        let h = corpo_api.campo("hash").texto().trim().to_string();
+        if h.is_empty() {
+            params.push(("hash", ParamVal::Nulo));
+        } else {
+            params.push(("hash", ParamVal::Texto(h)));
+        }
+    }
+
+    let campo_tema = corpo_api.campo("theme");
+    let tema: Option<String> = if campo_tema.isset() {
+        let t = campo_tema.texto().to_lowercase();
+        if t == "acad" || t == "zine" {
+            Some(t)
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    if let Some(tema) = &tema {
+        let mut dados = match item
+            .data
+            .as_deref()
+            .and_then(|d| proto::json_parse(d.as_bytes()))
+        {
+            Some(proto::JsonVal::Obj(pares)) => pares,
+            _ => Vec::new(),
+        };
+        match dados.iter_mut().find(|(k, _)| k == "theme") {
+            Some((_, v)) => *v = proto::JsonVal::Str(tema.clone()),
+            None => dados.push(("theme".into(), proto::JsonVal::Str(tema.clone()))),
+        }
+        params.push((
+            "data",
+            ParamVal::Texto(proto::JsonVal::Obj(dados).php_encode()),
+        ));
+    }
+
+    if !params.is_empty() {
+        db.update_item_params(slug, &params);
+    }
+
+    let campo_tipo = corpo_api.campo("type");
+    let tipo_pedido = if campo_tipo.isset() {
+        Some(campo_tipo.texto())
+    } else {
+        None
+    };
+    if let Some(novo_tipo) = &tipo_pedido {
+        if novo_tipo == "file" || novo_tipo == "doc" {
+            db.update_type(slug, novo_tipo);
+            if novo_tipo == "file" {
+                let _ = std::fs::remove_file(st.caminho_arquivo(&format!("{slug}.html")));
+            }
+            // Virar `doc` pede a re-renderização do HTML do PHP
+            // (MarkdownRenderer): é a fatia #79 — aqui o tipo muda e
+            // o conteúdo segue servido do arquivo, como declarado no
+            // laudo do #78.
+        }
+    } else if (corpo_api.campo("rebake").nao_vazio() || tema.is_some())
+        && item.tipo == "doc"
+        && file_path.is_some()
+    {
+        // O rebake do PHP regeneraria o HTML (#79); o PDF em cache é
+        // descartado como lá.
+        let _ = std::fs::remove_file(st.caminho_arquivo(&format!("{slug}.pdf")));
+    }
+
+    let campo_conteudo = corpo_api.campo("content");
+    let conteudo: Option<String> = match &campo_conteudo {
+        Campo::Json(proto::JsonVal::Str(s)) => Some(s.clone()),
+        Campo::Texto(s) => Some(s.clone()),
+        _ => None,
+    };
+    if let (Some(conteudo), Some(fp)) = (conteudo, &file_path) {
+        let caminho = st.caminho_arquivo(fp);
+        if std::fs::write(&caminho, conteudo.as_bytes()).is_ok() {
+            db.update_content_size(slug, conteudo.len() as i64);
+            db.update_item_params(
+                slug,
+                &[(
+                    "hash",
+                    ParamVal::Texto(proto::sha256_hex(conteudo.as_bytes())),
+                )],
+            );
+        }
+        if item.tipo == "doc" || tipo_pedido.as_deref() == Some("doc") {
+            let _ = std::fs::remove_file(st.caminho_arquivo(&format!("{slug}.pdf")));
+        }
+    }
+
+    let atualizado = db.find_by_slug(slug).unwrap_or(item);
+    json_resp(
+        StatusCode::OK,
+        format!(
+            "{{\"success\":true,\"item\":{},\"message\":\"Fuxico atualizado com sucesso!\"}}",
+            item_completo_json(&atualizado)
+        ),
+        true,
+    )
+}
+
+// ---------- integração Mocambo (#78; contrato #64/#65/#67) ----------
+
+/// `App::mocamboValidationStatus`: 0 = ok; sem segredo configurado,
+/// 503 (fail-closed); ficha ausente ou errada, 401.
+fn validacao_mocambo(cfg: &Config, headers: &HeaderMap) -> u16 {
+    if cfg.mocambo_secret.is_empty() {
+        return 503;
+    }
+    match headers
+        .get("x-mocambo-validation-token")
+        .and_then(|v| v.to_str().ok())
+    {
+        Some(ficha) if !ficha.is_empty() && ficha == cfg.mocambo_secret => 0,
+        _ => 401,
+    }
+}
+
+/// `App::isValidMocamboStreamUrl`: a URL tem que ser exatamente
+/// `{base}/api/internal/stream/{token}`, com token no formato
+/// `moca_tok_…` e base http(s) com host.
+fn url_stream_valida(base: &str, url: Option<&str>, token: Option<&str>) -> bool {
+    let (Some(url), Some(token)) = (url, token) else {
+        return false;
+    };
+    if base.is_empty() {
+        return false;
+    }
+    let Some(sufixo) = token.strip_prefix("moca_tok_") else {
+        return false;
+    };
+    if sufixo.len() < 6
+        || sufixo.len() > 128
+        || !sufixo
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+    {
+        return false;
+    }
+    let Some((esquema, resto)) = base.split_once("://") else {
+        return false;
+    };
+    if esquema != "http" && esquema != "https" {
+        return false;
+    }
+    let host = resto.split(['/', '?', '#']).next().unwrap_or("");
+    if host.is_empty() {
+        return false;
+    }
+    url == format!("{base}/api/internal/stream/{token}")
+}
+
+/// Os endpoints `api/mocambo/*`: validação primeiro, sempre.
+fn tratar_api_mocambo(
+    st: &Arc<Estado>,
+    endpoint: &str,
+    method: &Method,
+    headers: &HeaderMap,
+    corpo: &[u8],
+) -> Response {
+    match validacao_mocambo(&st.cfg, headers) {
+        503 => {
+            return json_resp(
+                StatusCode::SERVICE_UNAVAILABLE,
+                json_erro(
+                    "Service Unavailable",
+                    "Integração com o Mocambo não configurada (FUXICO_MOCAMBO_SECRET ausente).",
+                ),
+                true,
+            );
+        }
+        401 => {
+            return json_resp(
+                StatusCode::UNAUTHORIZED,
+                json_erro(
+                    "Unauthorized",
+                    "Token de validação do Mocambo ausente ou inválido.",
+                ),
+                true,
+            );
+        }
+        _ => {}
+    }
+    if endpoint == "mocambo/share" && *method == Method::POST {
+        return criar_share_mocambo(st, headers, corpo);
+    }
+    if *method == Method::DELETE {
+        if let Some(slug) = endpoint.strip_prefix("mocambo/share/") {
+            if !slug.is_empty() && !slug.contains('/') {
+                return excluir_share_mocambo(st, slug);
+            }
+        }
+    }
+    json_resp(
+        StatusCode::NOT_FOUND,
+        "{\"error\":\"Not Found\"}".into(),
+        true,
+    )
+}
+
+/// `POST /api/mocambo/share` do PHP.
+fn criar_share_mocambo(st: &Estado, headers: &HeaderMap, corpo: &[u8]) -> Response {
+    let db = &st.db;
+    let corpo_api = CorpoApi::novo(headers, corpo, RegraCorpo::SomenteJson);
+    let tipo = if corpo_api.campo("type").texto() == "folder" {
+        "folder"
+    } else {
+        "file"
+    };
+    let eh_pasta = tipo == "folder";
+    let texto_opcional = |nome: &str| -> Option<String> {
+        match corpo_api.campo(nome) {
+            Campo::Json(proto::JsonVal::Str(s)) => Some(s),
+            _ => None,
+        }
+    };
+    let token = texto_opcional("mocambo_token");
+    let stream_url = texto_opcional("mocambo_stream_url");
+    if !eh_pasta && (token.is_none() || stream_url.is_none()) {
+        return json_resp(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            json_erro(
+                "Unprocessable Entity",
+                "Share de arquivo exige mocambo_token e mocambo_stream_url.",
+            ),
+            true,
+        );
+    }
+    if stream_url.is_some() {
+        if st.cfg.mocambo_stream_base.is_empty() {
+            return json_resp(
+                StatusCode::SERVICE_UNAVAILABLE,
+                json_erro(
+                    "Service Unavailable",
+                    "Base do stream do Mocambo não configurada (FUXICO_MOCAMBO_STREAM_BASE_URL ausente).",
+                ),
+                true,
+            );
+        }
+        if !url_stream_valida(
+            &st.cfg.mocambo_stream_base,
+            stream_url.as_deref(),
+            token.as_deref(),
+        ) {
+            return json_resp(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                json_erro(
+                    "Unprocessable Entity",
+                    "mocambo_stream_url fora da base esperada do Mocambo ou divergente do mocambo_token.",
+                ),
+                true,
+            );
+        }
+    }
+    let campo_slug = corpo_api.campo("slug");
+    let slug = if campo_slug.nao_vazio() {
+        campo_slug.texto()
+    } else {
+        gerar_slug(db, false, &st.cfg)
+    };
+    if slug.is_empty()
+        || !slug
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+    {
+        return json_resp(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            json_erro("Unprocessable Entity", "slug inválido."),
+            true,
+        );
+    }
+    if db.slug_taken(&slug) {
+        return json_resp(
+            StatusCode::CONFLICT,
+            json_erro("Conflict", "slug já ocupado."),
+            true,
+        );
+    }
+    let agora = agora();
+    let mocambo_exp = campo_numerico(&corpo_api.campo("expires_at"));
+    if let Some(exp) = mocambo_exp {
+        if exp <= agora {
+            return json_resp(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                json_erro("Unprocessable Entity", "expires_at do Mocambo já vencido."),
+                true,
+            );
+        }
+    }
+    let campo_ttl = corpo_api.campo("ttl");
+    let ttl_exp = if campo_ttl.isset() {
+        proto::parse_expiration(Some(&campo_ttl.texto()), agora)
+    } else {
+        None
+    };
+    let expires_at = match (ttl_exp, mocambo_exp) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (Some(a), None) => Some(a),
+        (None, Some(b)) => Some(b),
+        (None, None) => None,
+    };
+    let nome_padrao = if eh_pasta {
+        "Pasta Mocambo"
+    } else {
+        "arquivo_mocambo"
+    };
+    let original_name = {
+        let fnome = corpo_api.campo("file_name");
+        let nome = corpo_api.campo("name");
+        if fnome.isset() {
+            fnome.texto()
+        } else if nome.isset() {
+            nome.texto()
+        } else {
+            nome_padrao.to_string()
+        }
+    };
+    let campo_mime = corpo_api.campo("mime_type");
+    let mime = if campo_mime.isset() {
+        campo_mime.texto()
+    } else if eh_pasta {
+        "application/x-directory".to_string()
+    } else {
+        "application/octet-stream".to_string()
+    };
+    let campo_fs = corpo_api.campo("file_size");
+    let campo_sz = corpo_api.campo("size");
+    let tamanho = if campo_fs.isset() {
+        campo_fs.inteiro()
+    } else if campo_sz.isset() {
+        campo_sz.inteiro()
+    } else {
+        0
+    };
+    let meta = proto::JsonVal::Obj(vec![
+        (
+            "mocambo_token".into(),
+            match &token {
+                Some(t) => proto::JsonVal::Str(t.clone()),
+                None => proto::JsonVal::Null,
+            },
+        ),
+        (
+            "stream_url".into(),
+            match &stream_url {
+                Some(u) => proto::JsonVal::Str(u.clone()),
+                None => proto::JsonVal::Null,
+            },
+        ),
+        (
+            "mocambo_expires_at".into(),
+            match mocambo_exp {
+                Some(e) => proto::JsonVal::Num(e.to_string(), e as f64),
+                None => proto::JsonVal::Null,
+            },
+        ),
+    ])
+    .php_encode();
+    let campo_files = corpo_api.campo("files");
+    let dados = if campo_files.nao_vazio() {
+        campo_files
+            .json()
+            .map(|v| proto::JsonVal::Obj(vec![("files".into(), v.clone())]).php_encode())
+    } else {
+        None
+    };
+    let x_token = hex_aleatorio(16);
+    db.create_item_mocambo(
+        &hex_aleatorio(8),
+        &slug,
+        &original_name,
+        &mime,
+        tamanho,
+        &x_token,
+        expires_at,
+        agora,
+        tipo,
+        &meta,
+        dados.as_deref(),
+    );
+    json_resp(
+        StatusCode::CREATED,
+        format!(
+            "{{\"slug\":\"{}\",\"url\":\"{}\",\"x_token\":\"{}\"}}",
+            proto::json_escape(&slug),
+            proto::json_escape(&format!("{}/{}", base_url(&st.cfg, headers), slug)),
+            proto::json_escape(&x_token)
+        ),
+        true,
+    )
+}
+
+/// `DELETE /api/mocambo/share/{slug}` do PHP.
+fn excluir_share_mocambo(st: &Estado, slug: &str) -> Response {
+    let item = st.db.find_by_slug(slug);
+    match item {
+        Some(i) if i.source == "mocambo" => {
+            st.db.delete_by_slug(slug);
+            json_resp(
+                StatusCode::OK,
+                format!(
+                    "{{\"success\":true,\"slug\":\"{}\"}}",
+                    proto::json_escape(slug)
+                ),
+                true,
+            )
+        }
+        _ => json_resp(
+            StatusCode::NOT_FOUND,
+            format!(
+                "{{\"success\":false,\"slug\":\"{}\"}}",
+                proto::json_escape(slug)
+            ),
+            true,
+        ),
+    }
+}
+
+/// A faixa Range do stream reverso: regex ancorada do PHP
+/// (`/^bytes=(\d*)-(\d*)$/`), diferente da do arquivo nativo.
+enum FaixaStream {
+    Sufixo(i64),
+    DeAte(i64, Option<i64>),
+}
+
+impl FaixaStream {
+    /// O cabeçalho reconstruído que o PHP repassa ao Mocambo.
+    fn cabecalho(&self) -> String {
+        match self {
+            FaixaStream::Sufixo(n) => format!("bytes=-{n}"),
+            FaixaStream::DeAte(ini, Some(fim)) => format!("bytes={ini}-{fim}"),
+            FaixaStream::DeAte(ini, None) => format!("bytes={ini}-"),
+        }
+    }
+}
+
+fn faixa_stream(valor: &str) -> Option<FaixaStream> {
+    let spec = valor.trim().strip_prefix("bytes=")?;
+    let (a, b) = spec.split_once('-')?;
+    if a.is_empty() && b.is_empty() {
+        return None;
+    }
+    if !a.chars().all(|c| c.is_ascii_digit()) || !b.chars().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    if a.is_empty() {
+        Some(FaixaStream::Sufixo(b.parse().ok()?))
+    } else {
+        Some(FaixaStream::DeAte(
+            a.parse().ok()?,
+            if b.is_empty() {
+                None
+            } else {
+                Some(b.parse().ok()?)
+            },
+        ))
+    }
+}
+
+/// `^bytes \*/(\d+|\*)$` do ramo 416 do stream reverso.
+fn content_range_estrela_valido(valor: &str) -> bool {
+    let Some(resto) = valor.strip_prefix("bytes */") else {
+        return false;
+    };
+    resto == "*" || (!resto.is_empty() && resto.chars().all(|c| c.is_ascii_digit()))
+}
+
+/// `^bytes (\d+)-(\d+)/(\d+|\*)$`: (início, fim) do 206 do Mocambo.
+fn content_range_206(valor: &str) -> Option<(i64, i64)> {
+    let resto = valor.strip_prefix("bytes ")?;
+    let (faixa, _) = resto.split_once('/')?;
+    let (a, b) = faixa.split_once('-')?;
+    if a.is_empty()
+        || b.is_empty()
+        || !a.chars().all(|c| c.is_ascii_digit())
+        || !b.chars().all(|c| c.is_ascii_digit())
+    {
+        return None;
+    }
+    Some((a.parse().ok()?, b.parse().ok()?))
+}
+
+struct RespostaMocambo {
+    status: u16,
+    content_range: Option<String>,
+    content_length: Option<i64>,
+    corpo: Vec<u8>,
+}
+
+/// A busca ao Mocambo do `streamRawFileItem`: GET sem seguir
+/// redirects, timeout de 60s, Range repassado quando válido. `None`
+/// = o Mocambo não respondeu (o PHP lê status 0).
+fn buscar_no_mocambo(url: &str, range: Option<String>) -> Option<RespostaMocambo> {
+    let config = ureq::Agent::config_builder()
+        .http_status_as_error(false)
+        .max_redirects(0)
+        .timeout_global(Some(std::time::Duration::from_secs(60)))
+        .build();
+    let agente = ureq::Agent::new_with_config(config);
+    let mut pedido = agente.get(url);
+    if let Some(r) = &range {
+        pedido = pedido.header("Range", r);
+    }
+    let mut resp = pedido.call().ok()?;
+    let status = resp.status().as_u16();
+    let content_range = resp
+        .headers()
+        .get("content-range")
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.to_string());
+    let content_length = resp
+        .headers()
+        .get("content-length")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| {
+            let t = s.trim();
+            if !t.is_empty() && t.chars().all(|c| c.is_ascii_digit()) {
+                t.parse().ok()
+            } else {
+                None
+            }
+        });
+    let corpo = resp.body_mut().read_to_vec().ok()?;
+    Some(RespostaMocambo {
+        status,
+        content_range,
+        content_length,
+        corpo,
+    })
+}
+
+/// O ramo Mocambo do `App::streamRawFileItem` do PHP: revalida a URL
+/// gravada, busca no Mocambo e serve — fatiando na borda quando o
+/// Mocambo ignora o Range, e apagando o item quando ele revoga.
+async fn stream_mocambo(
+    st: &Arc<Estado>,
+    item: &Item,
+    partes: &[&str],
+    headers: &HeaderMap,
+) -> Response {
+    let db = &st.db;
+    let meta = item
+        .mocambo_meta
+        .as_deref()
+        .and_then(|m| proto::json_parse(m.as_bytes()));
+    let campo_meta = |nome: &str| -> Option<String> {
+        match meta.as_ref().and_then(|m| m.get(nome)) {
+            Some(proto::JsonVal::Str(s)) => Some(s.clone()),
+            _ => None,
+        }
+    };
+    if !url_stream_valida(
+        &st.cfg.mocambo_stream_base,
+        campo_meta("stream_url").as_deref(),
+        campo_meta("mocambo_token").as_deref(),
+    ) {
+        db.delete_by_slug(&item.slug);
+        return plain(
+            StatusCode::GONE,
+            "410 Gone: compartilhamento do Mocambo indisponível.\n",
+        );
+    }
+    let stream_url = campo_meta("stream_url").unwrap();
+    let range_bruto: Option<String> = headers
+        .get(header::RANGE)
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let faixa = range_bruto.as_deref().and_then(faixa_stream);
+    let repassar = faixa.as_ref().map(|f| f.cabecalho());
+    let url_busca = stream_url.clone();
+    let resposta =
+        tokio::task::spawn_blocking(move || buscar_no_mocambo(&url_busca, repassar)).await;
+    let Some(up) = resposta.ok().flatten() else {
+        return plain(
+            StatusCode::BAD_GATEWAY,
+            "502 Bad Gateway: Mocambo inacessível.\n",
+        );
+    };
+    if up.status == 404 || up.status == 410 {
+        db.delete_by_slug(&item.slug);
+        return plain(
+            StatusCode::GONE,
+            "410 Gone: compartilhamento revogado ou expirado no Mocambo.\n",
+        );
+    }
+    let item_size = if item.size != 0 {
+        Some(item.size)
+    } else {
+        None
+    };
+    if up.status == 416 {
+        let cr = match &up.content_range {
+            Some(cr) if content_range_estrela_valido(cr) => cr.clone(),
+            _ => format!(
+                "bytes */{}",
+                item_size
+                    .map(|n| n.to_string())
+                    .unwrap_or_else(|| "*".into())
+            ),
+        };
+        let mut resp = Resp::texto(
+            StatusCode::RANGE_NOT_SATISFIABLE,
+            "416 Range Not Satisfiable\n",
+        );
+        resp.headers.push(("content-range".into(), cr));
+        resp.headers.push(("accept-ranges".into(), "bytes".into()));
+        return resp.into_response();
+    }
+    if up.status != 200 && up.status != 206 {
+        return plain(
+            StatusCode::BAD_GATEWAY,
+            &format!("502 Bad Gateway: Mocambo respondeu {}.\n", up.status),
+        );
+    }
+    let mime = item
+        .mime_type
+        .clone()
+        .filter(|m| !m.is_empty())
+        .unwrap_or_else(|| "application/octet-stream".into());
+    let inline = mime.starts_with("image/")
+        || mime.starts_with("video/")
+        || mime.starts_with("audio/")
+        || mime.starts_with("text/")
+        || mime == "application/pdf";
+    let display = if partes.len() > 2 {
+        partes[partes.len() - 1].to_string()
+    } else {
+        item.original_name
+            .clone()
+            .filter(|n| !n.is_empty())
+            .or_else(|| item.file_path.clone())
+            .unwrap_or_else(|| item.slug.clone())
+    };
+    let disposicao = format!(
+        "{}; filename=\"{}\"",
+        if inline { "inline" } else { "attachment" },
+        display
+    );
+    let views_depois = item.views + 1;
+    let queima = item.is_oneshot
+        || item
+            .max_downloads
+            .map(|max| views_depois >= max)
+            .unwrap_or(false);
+    let conta_view_e_queima = |db: &Db| {
+        db.increment_views(&item.slug);
+        if queima {
+            db.delete_by_slug(&item.slug);
+        }
+    };
+    if up.status == 206 {
+        let Some(cr) = &up.content_range else {
+            return plain(
+                StatusCode::BAD_GATEWAY,
+                "502 Bad Gateway: Mocambo respondeu 206 sem Content-Range válido.\n",
+            );
+        };
+        let Some((ini, fim)) = content_range_206(cr) else {
+            return plain(
+                StatusCode::BAD_GATEWAY,
+                "502 Bad Gateway: Mocambo respondeu 206 sem Content-Range válido.\n",
+            );
+        };
+        if ini == 0 {
+            conta_view_e_queima(db);
+        }
+        let mut resp = Resp::nova(StatusCode::PARTIAL_CONTENT, &mime, up.corpo);
+        resp.headers.push(("content-range".into(), cr.clone()));
+        resp.headers.push((
+            "content-length".into(),
+            up.content_length
+                .unwrap_or_else(|| (fim - ini + 1).max(0))
+                .to_string(),
+        ));
+        resp.headers.push(("accept-ranges".into(), "bytes".into()));
+        resp.headers
+            .push(("content-disposition".into(), disposicao));
+        return resp.into_response();
+    }
+    // 200 do Mocambo: com Range válido do cliente, fatia na borda.
+    let total = up.content_length.or(item_size);
+    if let Some(bruto) = &range_bruto {
+        match &faixa {
+            Some(f) => {
+                if let Some(total) = total {
+                    if total > 0 {
+                        let (ini, fim) = match f {
+                            FaixaStream::Sufixo(n) => {
+                                if *n <= 0 {
+                                    (total, total - 1)
+                                } else {
+                                    ((total - n).max(0), total - 1)
+                                }
+                            }
+                            FaixaStream::DeAte(ini, fim) => {
+                                (*ini, fim.map(|e| e.min(total - 1)).unwrap_or(total - 1))
+                            }
+                        };
+                        if ini >= total || ini > fim {
+                            let mut resp = Resp::texto(
+                                StatusCode::RANGE_NOT_SATISFIABLE,
+                                "416 Range Not Satisfiable\n",
+                            );
+                            resp.headers
+                                .push(("content-range".into(), format!("bytes */{total}")));
+                            resp.headers.push(("accept-ranges".into(), "bytes".into()));
+                            return resp.into_response();
+                        }
+                        if ini == 0 {
+                            conta_view_e_queima(db);
+                        }
+                        let fatia = up
+                            .corpo
+                            .get(ini as usize..=(fim as usize))
+                            .unwrap_or(&[])
+                            .to_vec();
+                        let mut resp = Resp::nova(StatusCode::PARTIAL_CONTENT, &mime, fatia);
+                        resp.headers
+                            .push(("content-range".into(), format!("bytes {ini}-{fim}/{total}")));
+                        resp.headers
+                            .push(("content-length".into(), (fim - ini + 1).to_string()));
+                        resp.headers.push(("accept-ranges".into(), "bytes".into()));
+                        resp.headers
+                            .push(("content-disposition".into(), disposicao.clone()));
+                        return resp.into_response();
+                    }
+                }
+            }
+            None => {
+                let _ = bruto;
+                let mut resp = Resp::texto(
+                    StatusCode::RANGE_NOT_SATISFIABLE,
+                    "416 Range Not Satisfiable\n",
+                );
+                resp.headers.push((
+                    "content-range".into(),
+                    format!(
+                        "bytes */{}",
+                        total.map(|t| t.to_string()).unwrap_or_else(|| "*".into())
+                    ),
+                ));
+                resp.headers.push(("accept-ranges".into(), "bytes".into()));
+                return resp.into_response();
+            }
+        }
+    }
+    conta_view_e_queima(db);
+    let mut resp = Resp::nova(StatusCode::OK, &mime, up.corpo);
+    if let Some(total) = total {
+        resp.headers
+            .push(("content-length".into(), total.to_string()));
+    }
+    resp.headers.push(("accept-ranges".into(), "bytes".into()));
+    resp.headers
+        .push(("content-disposition".into(), disposicao));
+    resp.into_response()
+}
+
+/// `Views::renderFolderView` do PHP: a página de uma pasta (item
+/// `folder` com a lista em `data.files`), transcrita do heredoc.
+fn pagina_pasta(item: &Item) -> String {
+    let dados = item
+        .data
+        .as_deref()
+        .and_then(|d| proto::json_parse(d.as_bytes()));
+    let arquivos: Vec<(String, i64)> = match dados.as_ref().and_then(|d| d.get("files")) {
+        Some(proto::JsonVal::Arr(lista)) => lista
+            .iter()
+            .map(|f| {
+                let caminho = match f.get("path") {
+                    Some(proto::JsonVal::Str(s)) => s.clone(),
+                    _ => "arquivo".to_string(),
+                };
+                let tamanho = f.get("size").map(|v| v.php_int()).unwrap_or(0);
+                (caminho, tamanho)
+            })
+            .collect(),
+        _ => Vec::new(),
+    };
+    let total: i64 = arquivos.iter().map(|(_, t)| t).sum();
+    let mut linhas = String::new();
+    for (caminho, tamanho) in &arquivos {
+        let fmt = if *tamanho >= 1_048_576 {
+            format!("{} MB", proto::numero_format_2(*tamanho as f64 / 1048576.0))
+        } else if *tamanho >= 1024 {
+            format!("{} KB", proto::numero_format_2(*tamanho as f64 / 1024.0))
+        } else {
+            format!("{tamanho} B")
+        };
+        linhas.push_str(&format!(
+            "            <tr>\n                <td class=\"file-icon\">📄</td>\n                <td class=\"file-name\">{}</td>\n                <td class=\"file-size\">{}</td>\n            </tr>",
+            proto::htmlspecialchars(caminho),
+            fmt
+        ));
+    }
+    let badge = if item.source == "mocambo" {
+        "<span class=\"badge badge-mocambo\">🏰 Pasta do Mocambo</span>"
+    } else {
+        "<span class=\"badge badge-native\">📁 Pasta Compartilhada</span>"
+    };
+    let nome = item
+        .original_name
+        .clone()
+        .filter(|n| !n.is_empty())
+        .unwrap_or_else(|| item.slug.clone());
+    PASTA_HTML
+        .replace("{{NOME}}", &proto::htmlspecialchars(&nome))
+        .replace("{{SLUG}}", &proto::htmlspecialchars(&item.slug))
+        .replace("{{BADGE}}", badge)
+        .replace("{{COUNT}}", &arquivos.len().to_string())
+        .replace("{{TOTAL}}", &proto::formato_tamanho(total))
+        .replace("{{ROWS}}", &linhas)
+}
+
+/// O corpo da página de pasta do PHP, com os pontos dinâmicos como
+/// marcadores (o CSS vai cru, sem passar por `format!`).
+const PASTA_HTML: &str = r##"<!DOCTYPE html>
+<html lang="pt">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>{{NOME}} - Fuxico Pasta</title>
+    <meta property="og:type" content="website">
+    <meta property="og:title" content="{{NOME}} — Pasta Fuxico">
+    <meta property="og:description" content="Pasta compartilhada via Fuxico">
+    <meta property="og:image" content="/{{SLUG}}/og.png">
+    <meta property="og:image:width" content="1200">
+    <meta property="og:image:height" content="630">
+    <meta name="twitter:card" content="summary_large_image">
+    <meta name="twitter:title" content="{{NOME}} — Pasta Fuxico">
+    <meta name="twitter:description" content="Pasta compartilhada via Fuxico">
+    <meta name="twitter:image" content="/{{SLUG}}/og.png">
+    <link href="https://fonts.googleapis.com/css2?family=Anton&family=Space+Mono:wght@400;700&family=Space+Grotesk:wght@500;700&display=swap" rel="stylesheet">
+    <style>
+        :root {
+            --bg-color: #121016;
+            --card-bg: #1a1622;
+            --text-main: #f5f4ef;
+            --text-muted: #9f97ad;
+            --acid-yellow: #e2f835;
+            --acid-yellow-hover: #ccee22;
+            --electric-pink: #ff2a85;
+            --shadow-hard: 6px 6px 0px #0a080d;
+            --font-display: 'Anton', sans-serif;
+            --font-mono: 'Space Mono', monospace;
+            --font-heading: 'Space Grotesk', sans-serif;
+        }
+        * { box-sizing: border-box; margin: 0; padding: 0; }
+        body {
+            background-color: var(--bg-color);
+            background-image: radial-gradient(circle, rgba(226, 248, 53, 0.05) 1.5px, transparent 1.5px);
+            background-size: 20px 20px;
+            color: var(--text-main);
+            font-family: var(--font-mono);
+            min-height: 100vh;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            padding: 24px 16px;
+        }
+        .container.folder-view {
+            background: var(--card-bg);
+            border: 2px solid var(--acid-yellow);
+            box-shadow: var(--shadow-hard);
+            max-width: 720px;
+            width: 100%;
+            padding: 32px 24px;
+            position: relative;
+        }
+        .trans-stripe {
+            display: flex;
+            flex-direction: column;
+            width: 100%;
+            height: 12px;
+            margin-bottom: 24px;
+            border-bottom: 2px solid #000;
+        }
+        .trans-stripe-line { flex: 1; width: 100%; }
+        .trans-stripe-line.blue { background-color: #5BCEFA; }
+        .trans-stripe-line.pink { background-color: #F5A9B8; }
+        .trans-stripe-line.white { background-color: #FFFFFF; }
+        .header {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            flex-wrap: wrap;
+            gap: 12px;
+            margin-bottom: 20px;
+        }
+        .title {
+            font-family: var(--font-display);
+            font-size: 2rem;
+            color: var(--acid-yellow);
+            text-shadow: 2px 2px 0px #000;
+        }
+        .badge {
+            display: inline-block;
+            font-size: 0.75rem;
+            padding: 4px 10px;
+            border-radius: 2px;
+            font-weight: bold;
+            text-transform: uppercase;
+        }
+        .badge-mocambo {
+            background: #2a1538;
+            color: #d175ff;
+            border: 1px solid #ff2a85;
+        }
+        .badge-native {
+            background: #1c2e1f;
+            color: #55f385;
+            border: 1px solid #55f385;
+        }
+        .folder-meta {
+            color: var(--text-muted);
+            font-size: 0.85rem;
+            margin-bottom: 20px;
+        }
+        .table-wrap {
+            background: #121016;
+            border: 1px solid #383047;
+            max-height: 420px;
+            overflow-y: auto;
+            margin-bottom: 24px;
+        }
+        table {
+            width: 100%;
+            border-collapse: collapse;
+            font-size: 0.85rem;
+        }
+        th, td {
+            padding: 10px 14px;
+            text-align: left;
+            border-bottom: 1px solid #221c2e;
+        }
+        th {
+            background: #191422;
+            color: var(--acid-yellow);
+            font-family: var(--font-heading);
+            text-transform: uppercase;
+            font-size: 0.75rem;
+        }
+        .file-icon { width: 24px; text-align: center; }
+        .file-name { word-break: break-all; color: var(--text-main); }
+        .file-size { text-align: right; color: var(--text-muted); white-space: nowrap; }
+        .actions {
+            display: flex;
+            justify-content: flex-end;
+        }
+        .btn {
+            display: inline-block;
+            text-decoration: none;
+            font-family: var(--font-heading);
+            font-size: 1.05rem;
+            font-weight: bold;
+            padding: 14px 24px;
+            cursor: pointer;
+            transition: all 0.15s ease;
+            text-transform: uppercase;
+            box-shadow: 3px 3px 0px #0a080d;
+        }
+        .btn-download-zip {
+            background: var(--electric-pink);
+            color: #fff;
+            border: 2px solid #000;
+        }
+        .btn-download-zip:hover {
+            opacity: 0.92;
+            transform: translate(-1px, -1px);
+            box-shadow: 4px 4px 0px #0a080d;
+        }
+    </style>
+</head>
+<body>
+    <div class="container folder-view">
+        <div class="trans-stripe">
+            <div class="trans-stripe-line blue"></div>
+            <div class="trans-stripe-line pink"></div>
+            <div class="trans-stripe-line white"></div>
+            <div class="trans-stripe-line pink"></div>
+            <div class="trans-stripe-line blue"></div>
+        </div>
+
+        <div class="header">
+            <h1 class="title">📁 {{NOME}}</h1>
+            <div>{{BADGE}}</div>
+        </div>
+
+        <div class="folder-meta">
+            Contém <strong>{{COUNT}}</strong> arquivo(s) &bull; Tamanho total estimado: <strong>{{TOTAL}}</strong>
+        </div>
+
+        <div class="table-wrap">
+            <table>
+                <thead>
+                    <tr>
+                        <th colspan="2">Nome / Caminho do Arquivo</th>
+                        <th style="text-align: right;">Tamanho</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {{ROWS}}
+                </tbody>
+            </table>
+        </div>
+
+        <div class="actions">
+            <a href="/{{SLUG}}/zip" class="btn btn-download-zip">📦 Baixar Pasta Completa (.zip)</a>
+        </div>
+    </div>
+</body>
+</html>"##;
+
+/// Data/hora DOS de um instante Unix (UTC), como o `date()` do PHP
+/// no `SimpleZip`: (data, hora) nos campos do ZIP.
+fn dos_tempo(agora: i64) -> (u16, u16) {
+    let dias = agora.div_euclid(86400);
+    let segs = agora.rem_euclid(86400);
+    let (hora, min, seg) = (segs / 3600, (segs % 3600) / 60, segs % 60);
+    let z = dias + 719468;
+    let era = if z >= 0 { z } else { z - 146096 } / 146097;
+    let doe = z - era * 146097;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let dia = doy - (153 * mp + 2) / 5 + 1;
+    let mes = if mp < 10 { mp + 3 } else { mp - 9 };
+    let ano = if mes <= 2 { y + 1 } else { y };
+    let dos_data = (((ano - 1980).max(0) as u16) << 9) | ((mes as u16) << 5) | (dia as u16);
+    let dos_hora = ((hora as u16) << 11) | ((min as u16) << 5) | ((seg / 2) as u16);
+    (dos_data, dos_hora)
+}
+
+/// O `SimpleZip` do PHP, com STORE em vez de DEFLATE: mesmas
+/// entradas, mesmos conteúdos e mesmos metadados estruturais; o
+/// método de compressão de cada entrada pode divergir do PHP (que
+/// usa DEFLATE quando o conteúdo comprime), como declarado no
+/// contrato da fatia.
+fn montar_zip(arquivos: &[(String, Vec<u8>)], agora: i64) -> Vec<u8> {
+    // Limpeza e deduplicação do SimpleZip: `\` vira `/`, sem `/`
+    // inicial; nome repetido sobrescreve na posição original.
+    let mut nomes: Vec<String> = Vec::new();
+    let mut conteudos: Vec<Vec<u8>> = Vec::new();
+    for (nome, conteudo) in arquivos {
+        let limpo = nome.replace('\\', "/");
+        let limpo = limpo.trim_start_matches('/').to_string();
+        match nomes.iter().position(|n| n == &limpo) {
+            Some(i) => conteudos[i] = conteudo.clone(),
+            None => {
+                nomes.push(limpo);
+                conteudos.push(conteudo.clone());
+            }
+        }
+    }
+    let (dos_data, dos_hora) = dos_tempo(agora);
+    let mut saida: Vec<u8> = Vec::new();
+    let mut central: Vec<u8> = Vec::new();
+    for (nome, conteudo) in nomes.iter().zip(conteudos.iter()) {
+        let crc = proto::crc32(conteudo);
+        let offset = saida.len() as u32;
+        let nome_b = nome.as_bytes();
+        saida.extend_from_slice(&0x04034b50u32.to_le_bytes());
+        saida.extend_from_slice(&20u16.to_le_bytes());
+        saida.extend_from_slice(&0u16.to_le_bytes());
+        saida.extend_from_slice(&0u16.to_le_bytes());
+        saida.extend_from_slice(&dos_hora.to_le_bytes());
+        saida.extend_from_slice(&dos_data.to_le_bytes());
+        saida.extend_from_slice(&crc.to_le_bytes());
+        saida.extend_from_slice(&(conteudo.len() as u32).to_le_bytes());
+        saida.extend_from_slice(&(conteudo.len() as u32).to_le_bytes());
+        saida.extend_from_slice(&(nome_b.len() as u16).to_le_bytes());
+        saida.extend_from_slice(&0u16.to_le_bytes());
+        saida.extend_from_slice(nome_b);
+        saida.extend_from_slice(conteudo);
+        central.extend_from_slice(&0x02014b50u32.to_le_bytes());
+        central.extend_from_slice(&20u16.to_le_bytes());
+        central.extend_from_slice(&20u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&dos_hora.to_le_bytes());
+        central.extend_from_slice(&dos_data.to_le_bytes());
+        central.extend_from_slice(&crc.to_le_bytes());
+        central.extend_from_slice(&(conteudo.len() as u32).to_le_bytes());
+        central.extend_from_slice(&(conteudo.len() as u32).to_le_bytes());
+        central.extend_from_slice(&(nome_b.len() as u16).to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&32u32.to_le_bytes());
+        central.extend_from_slice(&offset.to_le_bytes());
+        central.extend_from_slice(nome_b);
+    }
+    let inicio_central = saida.len() as u32;
+    let tamanho_central = central.len() as u32;
+    saida.extend_from_slice(&central);
+    saida.extend_from_slice(&0x06054b50u32.to_le_bytes());
+    saida.extend_from_slice(&0u16.to_le_bytes());
+    saida.extend_from_slice(&0u16.to_le_bytes());
+    saida.extend_from_slice(&(nomes.len() as u16).to_le_bytes());
+    saida.extend_from_slice(&(nomes.len() as u16).to_le_bytes());
+    saida.extend_from_slice(&tamanho_central.to_le_bytes());
+    saida.extend_from_slice(&inicio_central.to_le_bytes());
+    saida.extend_from_slice(&0u16.to_le_bytes());
+    saida
+}
+
+/// Os arquivos de uma pasta para o ZIP: `(caminho, conteúdo)` do
+/// `data.files`, como o `handleFolderZipDownload` do PHP monta.
+fn arquivos_da_pasta(item: &Item) -> Vec<(String, Vec<u8>)> {
+    let dados = item
+        .data
+        .as_deref()
+        .and_then(|d| proto::json_parse(d.as_bytes()));
+    match dados.as_ref().and_then(|d| d.get("files")) {
+        Some(proto::JsonVal::Arr(lista)) => lista
+            .iter()
+            .map(|f| {
+                let caminho = match f.get("path") {
+                    Some(proto::JsonVal::Str(s)) => s.clone(),
+                    _ => "arquivo".to_string(),
+                };
+                let conteudo = match f.get("content") {
+                    Some(proto::JsonVal::Str(s)) => s.clone().into_bytes(),
+                    _ => Vec::new(),
+                };
+                (caminho, conteudo)
+            })
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// O nome do ZIP de uma pasta: `preg_replace('/[^\w\-]/', '_',
+/// original_name ?: slug)` do PHP (byte a byte, sem modificador /u).
+fn nome_zip_pasta(item: &Item) -> String {
+    let base = item
+        .original_name
+        .clone()
+        .filter(|n| !n.is_empty())
+        .unwrap_or_else(|| item.slug.clone());
+    let limpo: Vec<u8> = base
+        .bytes()
+        .map(|b| {
+            if b.is_ascii_alphanumeric() || b == b'_' || b == b'-' {
+                b
+            } else {
+                b'_'
+            }
+        })
+        .collect();
+    format!("{}.zip", String::from_utf8_lossy(&limpo))
+}
+
 // ---------- rota de item ----------
 
 async fn fallback(
@@ -1031,9 +3102,26 @@ async fn fallback(
         return plain(StatusCode::METHOD_NOT_ALLOWED, "Method Not Allowed\n");
     }
 
-    // Painel, APIs e Git HTTP têm fatias próprias (#78 e #81).
-    if path == "painel" || path.starts_with("api/") {
-        return nao_portada();
+    // Painel e APIs do dashboard (#78); o PHP reescreve HEAD como
+    // GET no despacho inteiro. Git HTTP é a fatia #81.
+    if path == "painel" {
+        let metodo = if method == Method::HEAD {
+            Method::GET
+        } else {
+            method.clone()
+        };
+        if metodo != Method::GET {
+            return plain(StatusCode::METHOD_NOT_ALLOWED, "Method Not Allowed\n");
+        }
+        return html(StatusCode::OK, painel_html(lang, &st.cfg));
+    }
+    if let Some(endpoint) = path.strip_prefix("api/") {
+        let metodo = if method == Method::HEAD {
+            Method::GET
+        } else {
+            method.clone()
+        };
+        return tratar_api(&st, endpoint, &metodo, &q, &headers, &corpo).await;
     }
     if path.contains("/info/refs")
         || path.contains("/git-upload-pack")
@@ -1067,10 +3155,25 @@ async fn fallback(
     if partes.len() > 1 {
         let acao = partes[1];
         if (acao == "raw" || acao == "r") && item.tipo == "file" {
+            if item.source == "mocambo" {
+                return stream_mocambo(&st, &item, &partes, &headers).await;
+            }
             if item.source != "native" {
                 return nao_portada();
             }
             return stream_arquivo(&st, &item, &partes, &headers);
+        }
+        if acao == "zip" && item.tipo == "folder" {
+            let arquivos = arquivos_da_pasta(&item);
+            let zip = montar_zip(&arquivos, agora());
+            let mut r = Resp::nova(StatusCode::OK, "application/zip", zip);
+            r.headers.push((
+                "content-disposition".into(),
+                format!("attachment; filename=\"{}\"", nome_zip_pasta(&item)),
+            ));
+            r.headers
+                .push(("content-length".into(), r.body.len().to_string()));
+            return r.into_response();
         }
         if acao == "og" || acao == "og.png" || acao == "embed.js" || acao == "zip" || acao == "pdf"
         {
@@ -1179,8 +3282,12 @@ async fn fallback(
                 r.headers.push(("content-length".into(), "0".into()));
                 return r.into_response();
             }
+            "folder" => {
+                st.db.increment_views(&slug);
+                return html(StatusCode::OK, pagina_pasta(&item));
+            }
             "file" => {
-                if item.source != "native" {
+                if item.source != "native" && item.source != "mocambo" {
                     return nao_portada();
                 }
                 let aceita = headers
@@ -1199,6 +3306,9 @@ async fn fallback(
                 let navegador_html = aceita.contains("text/html") && !terminal;
                 if navegador_html && !bruto {
                     return html(StatusCode::OK, pagina_pre_download(&item));
+                }
+                if item.source == "mocambo" {
+                    return stream_mocambo(&st, &item, &partes, &headers).await;
                 }
                 return stream_arquivo(&st, &item, &partes, &headers);
             }
@@ -1236,6 +3346,8 @@ mod tests {
             base_url: None,
             slug_len: 5,
             secret_slug_len: 16,
+            mocambo_secret: String::new(),
+            mocambo_stream_base: String::new(),
         }
     }
 
@@ -1289,6 +3401,75 @@ mod tests {
     }
 
     #[test]
+    fn url_stream_valida_como_o_php() {
+        let base = "http://127.0.0.1:9999";
+        let tok = "moca_tok_abc123";
+        let url = format!("{base}/api/internal/stream/{tok}");
+        assert!(url_stream_valida(base, Some(&url), Some(tok)));
+        assert!(!url_stream_valida(
+            base,
+            Some(&url),
+            Some("moca_tok_outro1")
+        ));
+        assert!(!url_stream_valida(base, Some("http://evil/x"), Some(tok)));
+        assert!(!url_stream_valida("", Some(&url), Some(tok)));
+        assert!(!url_stream_valida(base, None, Some(tok)));
+        assert!(!url_stream_valida(base, Some(&url), None));
+        assert!(!url_stream_valida(base, Some(&url), Some("moca_tok_curto")));
+    }
+
+    #[test]
+    fn faixa_stream_ancorada() {
+        assert!(matches!(
+            faixa_stream("bytes=2-5"),
+            Some(FaixaStream::DeAte(2, Some(5)))
+        ));
+        assert!(matches!(
+            faixa_stream("bytes=-4"),
+            Some(FaixaStream::Sufixo(4))
+        ));
+        assert!(matches!(
+            faixa_stream("bytes=7-"),
+            Some(FaixaStream::DeAte(7, None))
+        ));
+        assert!(faixa_stream("bytes=-").is_none());
+        assert!(faixa_stream("bytes=0-4,6-8").is_none());
+        assert!(faixa_stream("items=0-4").is_none());
+        assert_eq!(
+            faixa_stream("bytes=-4").map(|f| f.cabecalho()),
+            Some("bytes=-4".to_string())
+        );
+    }
+
+    #[test]
+    fn zip_store_le_de_volta() {
+        let zip = montar_zip(
+            &[
+                ("a.txt".into(), b"ola".to_vec()),
+                ("sub/b.txt".into(), b"mundo".to_vec()),
+            ],
+            1_700_000_000,
+        );
+        // Assinaturas e EOCD coerentes.
+        assert_eq!(&zip[0..4], b"PK\x03\x04");
+        let eocd = &zip[zip.len() - 22..];
+        assert_eq!(&eocd[0..4], b"PK\x05\x06");
+        assert_eq!(u16::from_le_bytes([eocd[10], eocd[11]]), 2);
+        // O conteúdo aparece armazenado (STORE).
+        assert!(zip.windows(3).any(|w| w == b"ola"));
+        assert!(zip.windows(5).any(|w| w == b"mundo"));
+    }
+
+    #[test]
+    fn ts_filtro_datas() {
+        assert_eq!(ts_filtro("2023-11-14", false), Some(1_699_920_000));
+        assert_eq!(ts_filtro("2023-11-14", true), Some(1_700_006_399));
+        assert_eq!(ts_filtro("1700000000", false), Some(1_700_000_000));
+        assert_eq!(ts_filtro("banana", false), None);
+        assert_eq!(ts_filtro("", false), None);
+    }
+
+    #[test]
     fn faixa_range_como_a_regex_do_php() {
         assert_eq!(faixa_range("bytes=0-4"), Some(("0".into(), "4".into())));
         assert_eq!(faixa_range("bytes=4-"), Some(("4".into(), "".into())));
@@ -1300,6 +3481,7 @@ mod tests {
     #[test]
     fn pre_download_substitui_os_marcadores() {
         let item = Item {
+            id: "0123456789abcdef".into(),
             slug: "abcde".into(),
             original_name: Some("hello.txt".into()),
             tipo: "file".into(),
@@ -1310,10 +3492,14 @@ mod tests {
             x_token: "tok".into(),
             is_oneshot: false,
             max_downloads: None,
+            hash: None,
             expires_at: None,
+            created_at: 0,
             views: 0,
             user_id: None,
             source: "native".into(),
+            mocambo_meta: None,
+            data: None,
         };
         let out = pagina_pre_download(&item);
         assert!(!out.contains("{{"), "sobrou marcador: {out}");

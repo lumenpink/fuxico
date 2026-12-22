@@ -270,6 +270,505 @@ pub fn json_escape_sem_barra(s: &str) -> String {
     json_escape(s).replace("\\/", "/")
 }
 
+/// Valor JSON mínimo, com a ordem dos objetos preservada — o que o
+/// `json_decode(..., true)` do PHP enxerga dos corpos das APIs (#78).
+#[derive(Debug, Clone, PartialEq)]
+pub enum JsonVal {
+    Null,
+    Bool(bool),
+    /// (literal original, valor) — o PHP distingue int de float.
+    Num(String, f64),
+    Str(String),
+    Arr(Vec<JsonVal>),
+    Obj(Vec<(String, JsonVal)>),
+}
+
+impl JsonVal {
+    pub fn get(&self, chave: &str) -> Option<&JsonVal> {
+        match self {
+            JsonVal::Obj(pares) => pares.iter().find(|(k, _)| k == chave).map(|(_, v)| v),
+            _ => None,
+        }
+    }
+
+    /// O `(string)` do PHP sobre o valor decodificado.
+    pub fn php_string(&self) -> String {
+        match self {
+            JsonVal::Null => String::new(),
+            JsonVal::Bool(b) => {
+                if *b {
+                    "1".into()
+                } else {
+                    String::new()
+                }
+            }
+            JsonVal::Num(raw, v) => {
+                if raw.chars().any(|c| matches!(c, '.' | 'e' | 'E')) {
+                    if v.fract() == 0.0 && v.abs() < 1e15 {
+                        format!("{}", *v as i64)
+                    } else {
+                        format!("{v}")
+                    }
+                } else {
+                    raw.clone()
+                }
+            }
+            JsonVal::Str(s) => s.clone(),
+            JsonVal::Arr(_) | JsonVal::Obj(_) => "Array".into(),
+        }
+    }
+
+    /// O `(int)` do PHP sobre o valor decodificado.
+    pub fn php_int(&self) -> i64 {
+        match self {
+            JsonVal::Null => 0,
+            JsonVal::Bool(b) => {
+                if *b {
+                    1
+                } else {
+                    0
+                }
+            }
+            JsonVal::Num(_, v) => *v as i64,
+            JsonVal::Str(s) => php_int_str(s),
+            JsonVal::Arr(_) | JsonVal::Obj(_) => 0,
+        }
+    }
+
+    /// O `!empty($v)` do PHP.
+    pub fn php_nao_vazio(&self) -> bool {
+        match self {
+            JsonVal::Null => false,
+            JsonVal::Bool(b) => *b,
+            JsonVal::Num(_, v) => *v != 0.0,
+            JsonVal::Str(s) => !s.is_empty() && s != "0",
+            JsonVal::Arr(a) => !a.is_empty(),
+            JsonVal::Obj(o) => !o.is_empty(),
+        }
+    }
+
+    /// `json_encode` padrão do PHP (sem flags): escapa barra e
+    /// não-ASCII, objetos na ordem de inserção.
+    pub fn php_encode(&self) -> String {
+        match self {
+            JsonVal::Null => "null".into(),
+            JsonVal::Bool(b) => {
+                if *b {
+                    "true".into()
+                } else {
+                    "false".into()
+                }
+            }
+            JsonVal::Num(raw, v) => {
+                if raw.chars().any(|c| matches!(c, '.' | 'e' | 'E')) {
+                    // Float do PHP: 100.0 vira "100.0".
+                    if v.fract() == 0.0 && v.abs() < 1e15 {
+                        format!("{v:.1}")
+                    } else {
+                        format!("{v}")
+                    }
+                } else {
+                    raw.clone()
+                }
+            }
+            JsonVal::Str(s) => format!("\"{}\"", json_escape(s)),
+            JsonVal::Arr(itens) => {
+                let partes: Vec<String> = itens.iter().map(|i| i.php_encode()).collect();
+                format!("[{}]", partes.join(","))
+            }
+            JsonVal::Obj(pares) => {
+                let partes: Vec<String> = pares
+                    .iter()
+                    .map(|(k, v)| format!("\"{}\":{}", json_escape(k), v.php_encode()))
+                    .collect();
+                format!("{{{}}}", partes.join(","))
+            }
+        }
+    }
+}
+
+/// O `(int)` do PHP sobre uma string: sinal e dígitos iniciais,
+/// parando no primeiro caractere fora do número (`"5x"` → 5,
+/// `"1e3"` → 1, `"abc"` → 0).
+pub fn php_int_str(s: &str) -> i64 {
+    let t = s.trim_start();
+    let mut i = 0;
+    let b = t.as_bytes();
+    if i < b.len() && (b[i] == b'+' || b[i] == b'-') {
+        i += 1;
+    }
+    let ini_digitos = i;
+    while i < b.len() && b[i].is_ascii_digit() {
+        i += 1;
+    }
+    if i == ini_digitos {
+        return 0;
+    }
+    t[..i].parse().unwrap_or(if t.starts_with('-') {
+        i64::MIN
+    } else {
+        i64::MAX
+    })
+}
+
+/// Parser JSON mínimo (objetos, arrays, strings com escapes `\u`,
+/// números, booleanos, null) — o subconjunto que os corpos das APIs
+/// usam. Devolve `None` para o que o `json_decode` do PHP também
+/// recusaria com `null`.
+pub fn json_parse(dados: &[u8]) -> Option<JsonVal> {
+    let texto = std::str::from_utf8(dados).ok()?;
+    let mut p = JsonParser {
+        b: texto.as_bytes(),
+        i: 0,
+    };
+    p.espacos();
+    let v = p.valor()?;
+    p.espacos();
+    if p.i != p.b.len() {
+        return None;
+    }
+    Some(v)
+}
+
+struct JsonParser<'a> {
+    b: &'a [u8],
+    i: usize,
+}
+
+impl<'a> JsonParser<'a> {
+    fn espacos(&mut self) {
+        while self.i < self.b.len() && matches!(self.b[self.i], b' ' | b'\t' | b'\n' | b'\r') {
+            self.i += 1;
+        }
+    }
+
+    fn valor(&mut self) -> Option<JsonVal> {
+        self.espacos();
+        match *self.b.get(self.i)? {
+            b'{' => {
+                self.i += 1;
+                let mut pares = Vec::new();
+                self.espacos();
+                if self.b.get(self.i) == Some(&b'}') {
+                    self.i += 1;
+                    return Some(JsonVal::Obj(pares));
+                }
+                loop {
+                    self.espacos();
+                    let JsonVal::Str(chave) = self.valor()? else {
+                        return None;
+                    };
+                    self.espacos();
+                    if self.b.get(self.i) != Some(&b':') {
+                        return None;
+                    }
+                    self.i += 1;
+                    let v = self.valor()?;
+                    pares.push((chave, v));
+                    self.espacos();
+                    match self.b.get(self.i) {
+                        Some(b',') => self.i += 1,
+                        Some(b'}') => {
+                            self.i += 1;
+                            return Some(JsonVal::Obj(pares));
+                        }
+                        _ => return None,
+                    }
+                }
+            }
+            b'[' => {
+                self.i += 1;
+                let mut itens = Vec::new();
+                self.espacos();
+                if self.b.get(self.i) == Some(&b']') {
+                    self.i += 1;
+                    return Some(JsonVal::Arr(itens));
+                }
+                loop {
+                    let v = self.valor()?;
+                    itens.push(v);
+                    self.espacos();
+                    match self.b.get(self.i) {
+                        Some(b',') => self.i += 1,
+                        Some(b']') => {
+                            self.i += 1;
+                            return Some(JsonVal::Arr(itens));
+                        }
+                        _ => return None,
+                    }
+                }
+            }
+            b'"' => {
+                let s = self.texto()?;
+                Some(JsonVal::Str(s))
+            }
+            b't' => {
+                if self.b[self.i..].starts_with(b"true") {
+                    self.i += 4;
+                    Some(JsonVal::Bool(true))
+                } else {
+                    None
+                }
+            }
+            b'f' => {
+                if self.b[self.i..].starts_with(b"false") {
+                    self.i += 5;
+                    Some(JsonVal::Bool(false))
+                } else {
+                    None
+                }
+            }
+            b'n' => {
+                if self.b[self.i..].starts_with(b"null") {
+                    self.i += 4;
+                    Some(JsonVal::Null)
+                } else {
+                    None
+                }
+            }
+            c if c == b'-' || c.is_ascii_digit() => {
+                let ini = self.i;
+                if self.b.get(self.i) == Some(&b'-') {
+                    self.i += 1;
+                }
+                // Zero à esquerda de outro dígito é JSON inválido
+                // (`json_decode("01")` → null no PHP).
+                if self.b.get(self.i) == Some(&b'0')
+                    && self
+                        .b
+                        .get(self.i + 1)
+                        .map(|d| d.is_ascii_digit())
+                        .unwrap_or(false)
+                {
+                    return None;
+                }
+                while self.i < self.b.len()
+                    && matches!(
+                        self.b[self.i],
+                        b'0'..=b'9' | b'.' | b'e' | b'E' | b'+' | b'-'
+                    )
+                {
+                    self.i += 1;
+                }
+                let raw = std::str::from_utf8(&self.b[ini..self.i]).ok()?.to_string();
+                let v: f64 = raw.parse().ok()?;
+                Some(JsonVal::Num(raw, v))
+            }
+            _ => None,
+        }
+    }
+
+    fn texto(&mut self) -> Option<String> {
+        if self.b.get(self.i) != Some(&b'"') {
+            return None;
+        }
+        self.i += 1;
+        let mut out = String::new();
+        loop {
+            let c = *self.b.get(self.i)?;
+            match c {
+                b'"' => {
+                    self.i += 1;
+                    return Some(out);
+                }
+                b'\\' => {
+                    self.i += 1;
+                    let e = *self.b.get(self.i)?;
+                    self.i += 1;
+                    match e {
+                        b'"' => out.push('"'),
+                        b'\\' => out.push('\\'),
+                        b'/' => out.push('/'),
+                        b'b' => out.push('\u{08}'),
+                        b'f' => out.push('\u{0C}'),
+                        b'n' => out.push('\n'),
+                        b'r' => out.push('\r'),
+                        b't' => out.push('\t'),
+                        b'u' => {
+                            let hex = |p: &JsonParser| -> Option<u16> {
+                                let s = std::str::from_utf8(p.b.get(p.i..p.i + 4)?).ok()?;
+                                u16::from_str_radix(s, 16).ok()
+                            };
+                            let u1 = hex(self)?;
+                            self.i += 4;
+                            if (0xD800..0xDC00).contains(&(u1 as u32)) {
+                                // Par de substituição: espera o \uXXXX baixo.
+                                if self.b.get(self.i) == Some(&b'\\')
+                                    && self.b.get(self.i + 1) == Some(&b'u')
+                                {
+                                    self.i += 2;
+                                    let u2 = hex(self)?;
+                                    self.i += 4;
+                                    let alto = (u1 as u32 - 0xD800) << 10;
+                                    let baixo = u2 as u32 - 0xDC00;
+                                    let cp = 0x10000 + alto + baixo;
+                                    out.push(char::from_u32(cp)?);
+                                } else {
+                                    return None;
+                                }
+                            } else {
+                                out.push(char::from_u32(u1 as u32)?);
+                            }
+                        }
+                        _ => return None,
+                    }
+                }
+                _ => {
+                    // Copia a sequência UTF-8 inteira.
+                    let s = std::str::from_utf8(&self.b[self.i..]).ok()?;
+                    let ch = s.chars().next()?;
+                    out.push(ch);
+                    self.i += ch.len_utf8();
+                }
+            }
+        }
+    }
+}
+
+/// `number_format($v, 2)` do PHP: vírgula nos milhares, ponto decimal.
+pub fn numero_format_2(v: f64) -> String {
+    // O `number_format` do PHP arredonda meio-para-fora sobre a
+    // representação decimal corrigida (2.675 → "2.68"); o `{:.2}` do
+    // Rust arredonda sobre o valor binário exato (→ "2.67"). Passar
+    // por 10 casas e arredondar a string espelha o PHP nos valores
+    // que as páginas exibem (tamanhos de arquivo).
+    let bruto = format!("{:.10}", v.abs());
+    let (inteiro_bruto, dec_bruto) = bruto.split_once('.').unwrap_or(("0", "0000000000"));
+    let mut inteiro: i64 = inteiro_bruto.parse().unwrap_or(0);
+    let dec = dec_bruto.as_bytes();
+    let mut centesimos = (dec[0] - b'0') as i64 * 10 + (dec[1] - b'0') as i64;
+    if dec[2] >= b'5' {
+        centesimos += 1;
+    }
+    if centesimos >= 100 {
+        centesimos -= 100;
+        inteiro += 1;
+    }
+    let texto = format!("{inteiro}.{centesimos:02}");
+    let (inteiro, dec) = texto.split_once('.').unwrap_or((&texto, "00"));
+    // O PHP perde o sinal quando o valor arredonda para zero
+    // (`number_format(-0.004, 2)` → "0.00").
+    let sinal = if v < 0.0 && (inteiro != "0" || centesimos != 0) {
+        "-"
+    } else {
+        ""
+    };
+    let digitos = inteiro;
+    let mut agrupado = String::new();
+    for (i, c) in digitos.chars().enumerate() {
+        if i > 0 && (digitos.len() - i) % 3 == 0 {
+            agrupado.push(',');
+        }
+        agrupado.push(c);
+    }
+    format!("{sinal}{agrupado}.{dec}")
+}
+
+/// CRC-32 (IEEE) do `crc32()` do PHP, para o ZIP do `SimpleZip`.
+pub fn crc32(dados: &[u8]) -> u32 {
+    let mut tabela = [0u32; 256];
+    for (n, entrada) in tabela.iter_mut().enumerate() {
+        let mut c = n as u32;
+        for _ in 0..8 {
+            c = if c & 1 != 0 {
+                0xEDB88320 ^ (c >> 1)
+            } else {
+                c >> 1
+            };
+        }
+        *entrada = c;
+    }
+    let mut crc = 0xFFFF_FFFFu32;
+    for &b in dados {
+        crc = tabela[((crc ^ b as u32) & 0xFF) as usize] ^ (crc >> 8);
+    }
+    crc ^ 0xFFFF_FFFF
+}
+
+/// `is_numeric($v)` do PHP para strings (sinal, dígitos, fração e
+/// expoente, com espaços ao redor).
+pub fn is_numerico(s: &str) -> bool {
+    eh_numerico(s.trim())
+}
+
+/// SHA-256 dos bytes, em hex minúsculo — o `hash('sha256', …)` e o
+/// `hash_file('sha256', …)` do PHP.
+pub fn sha256_hex(dados: &[u8]) -> String {
+    const K: [u32; 64] = [
+        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4,
+        0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe,
+        0x9bdc06a7, 0xc19bf174, 0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f,
+        0x4a7484aa, 0x5cb0a9dc, 0x76f988da, 0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7,
+        0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967, 0x27b70a85, 0x2e1b2138, 0x4d2c6dfc,
+        0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85, 0xa2bfe8a1, 0xa81a664b,
+        0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070, 0x19a4c116,
+        0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+        0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7,
+        0xc67178f2,
+    ];
+    let mut h: [u32; 8] = [
+        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab,
+        0x5be0cd19,
+    ];
+    let bits = (dados.len() as u64).wrapping_mul(8);
+    let mut msg = dados.to_vec();
+    msg.push(0x80);
+    while msg.len() % 64 != 56 {
+        msg.push(0);
+    }
+    msg.extend_from_slice(&bits.to_be_bytes());
+    for bloco in msg.as_chunks::<64>().0 {
+        let mut w = [0u32; 64];
+        for i in 0..16 {
+            w[i] = u32::from_be_bytes([
+                bloco[i * 4],
+                bloco[i * 4 + 1],
+                bloco[i * 4 + 2],
+                bloco[i * 4 + 3],
+            ]);
+        }
+        for i in 16..64 {
+            let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
+            let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
+            w[i] = w[i - 16]
+                .wrapping_add(s0)
+                .wrapping_add(w[i - 7])
+                .wrapping_add(s1);
+        }
+        let (mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut hh) =
+            (h[0], h[1], h[2], h[3], h[4], h[5], h[6], h[7]);
+        for i in 0..64 {
+            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
+            let ch = (e & f) ^ ((!e) & g);
+            let t1 = hh
+                .wrapping_add(s1)
+                .wrapping_add(ch)
+                .wrapping_add(K[i])
+                .wrapping_add(w[i]);
+            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
+            let maj = (a & b) ^ (a & c) ^ (b & c);
+            let t2 = s0.wrapping_add(maj);
+            hh = g;
+            g = f;
+            f = e;
+            e = d.wrapping_add(t1);
+            d = c;
+            c = b;
+            b = a;
+            a = t1.wrapping_add(t2);
+        }
+        h[0] = h[0].wrapping_add(a);
+        h[1] = h[1].wrapping_add(b);
+        h[2] = h[2].wrapping_add(c);
+        h[3] = h[3].wrapping_add(d);
+        h[4] = h[4].wrapping_add(e);
+        h[5] = h[5].wrapping_add(f);
+        h[6] = h[6].wrapping_add(g);
+        h[7] = h[7].wrapping_add(hh);
+    }
+    h.iter().map(|x| format!("{x:08x}")).collect()
+}
+
 /// `htmlspecialchars($s, ENT_QUOTES, 'UTF-8')` do PHP.
 pub fn htmlspecialchars(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
@@ -393,6 +892,183 @@ mod tests {
             Some(1_700_003_601)
         );
         assert_eq!(parse_expiration(Some("  10m  "), agora), Some(agora + 600));
+    }
+
+    #[test]
+    fn jsonval_get_e_casts_do_php() {
+        let obj =
+            json_parse(br#"{"a":1,"b":"x","c":null,"d":true,"e":[1,2],"f":{"g":0}}"#).unwrap();
+        assert_eq!(obj.get("a"), Some(&JsonVal::Num("1".into(), 1.0)));
+        assert_eq!(obj.get("zzz"), None);
+        assert_eq!(JsonVal::Num("1".into(), 1.0).get("a"), None);
+        assert_eq!(JsonVal::Arr(vec![]).get("a"), None);
+        // php_string
+        assert_eq!(JsonVal::Null.php_string(), "");
+        assert_eq!(JsonVal::Bool(true).php_string(), "1");
+        assert_eq!(JsonVal::Bool(false).php_string(), "");
+        assert_eq!(JsonVal::Num("42".into(), 42.0).php_string(), "42");
+        assert_eq!(JsonVal::Num("1.5".into(), 1.5).php_string(), "1.5");
+        assert_eq!(JsonVal::Num("100.0".into(), 100.0).php_string(), "100");
+        assert_eq!(JsonVal::Num("1e3".into(), 1000.0).php_string(), "1000");
+        assert_eq!(JsonVal::Str("txt".into()).php_string(), "txt");
+        assert_eq!(JsonVal::Arr(vec![]).php_string(), "Array");
+        assert_eq!(JsonVal::Obj(vec![]).php_string(), "Array");
+        // php_int
+        assert_eq!(JsonVal::Null.php_int(), 0);
+        assert_eq!(JsonVal::Bool(true).php_int(), 1);
+        assert_eq!(JsonVal::Bool(false).php_int(), 0);
+        assert_eq!(JsonVal::Num("3.9".into(), 3.9).php_int(), 3);
+        assert_eq!(JsonVal::Num("-3.9".into(), -3.9).php_int(), -3);
+        assert_eq!(JsonVal::Str("12x".into()).php_int(), 12);
+        assert_eq!(JsonVal::Str("x".into()).php_int(), 0);
+        assert_eq!(JsonVal::Arr(vec![JsonVal::Null]).php_int(), 0);
+        // php_nao_vazio (!empty)
+        assert!(!JsonVal::Null.php_nao_vazio());
+        assert!(!JsonVal::Bool(false).php_nao_vazio());
+        assert!(JsonVal::Bool(true).php_nao_vazio());
+        assert!(!JsonVal::Num("0".into(), 0.0).php_nao_vazio());
+        assert!(!JsonVal::Num("0.0".into(), 0.0).php_nao_vazio());
+        assert!(JsonVal::Num("0.5".into(), 0.5).php_nao_vazio());
+        assert!(!JsonVal::Str("".into()).php_nao_vazio());
+        assert!(!JsonVal::Str("0".into()).php_nao_vazio());
+        assert!(JsonVal::Str("00".into()).php_nao_vazio());
+        assert!(JsonVal::Str("a".into()).php_nao_vazio());
+        assert!(!JsonVal::Arr(vec![]).php_nao_vazio());
+        assert!(JsonVal::Arr(vec![JsonVal::Null]).php_nao_vazio());
+        assert!(!JsonVal::Obj(vec![]).php_nao_vazio());
+        assert!(JsonVal::Obj(vec![("k".into(), JsonVal::Null)]).php_nao_vazio());
+    }
+
+    #[test]
+    fn jsonval_encode_como_o_php() {
+        assert_eq!(JsonVal::Null.php_encode(), "null");
+        assert_eq!(JsonVal::Bool(true).php_encode(), "true");
+        assert_eq!(JsonVal::Bool(false).php_encode(), "false");
+        assert_eq!(JsonVal::Num("42".into(), 42.0).php_encode(), "42");
+        assert_eq!(JsonVal::Num("100.0".into(), 100.0).php_encode(), "100.0");
+        assert_eq!(JsonVal::Num("1.5".into(), 1.5).php_encode(), "1.5");
+        assert_eq!(JsonVal::Num("2.25".into(), 2.25).php_encode(), "2.25");
+        assert_eq!(JsonVal::Num("2.25".into(), 2.25).php_string(), "2.25");
+        assert_eq!(JsonVal::Str("a/b\"c".into()).php_encode(), "\"a\\/b\\\"c\"");
+        assert_eq!(
+            JsonVal::Arr(vec![JsonVal::Num("1".into(), 1.0), JsonVal::Null]).php_encode(),
+            "[1,null]"
+        );
+        let obj = JsonVal::Obj(vec![
+            ("b".into(), JsonVal::Num("2".into(), 2.0)),
+            ("a".into(), JsonVal::Str("é".into())),
+        ]);
+        assert_eq!(obj.php_encode(), "{\"b\":2,\"a\":\"\\u00e9\"}");
+        assert_eq!(JsonVal::Obj(vec![]).php_encode(), "{}");
+        assert_eq!(JsonVal::Arr(vec![]).php_encode(), "[]");
+    }
+
+    #[test]
+    fn json_parse_aceita_e_recusa_como_o_php() {
+        assert_eq!(
+            json_parse(b"  { \"a\" : [1, 2.5, null, true, \"x\\u0041\"] } "),
+            Some(JsonVal::Obj(vec![(
+                "a".into(),
+                JsonVal::Arr(vec![
+                    JsonVal::Num("1".into(), 1.0),
+                    JsonVal::Num("2.5".into(), 2.5),
+                    JsonVal::Null,
+                    JsonVal::Bool(true),
+                    JsonVal::Str("xA".into()),
+                ])
+            )]))
+        );
+        assert_eq!(json_parse(b"[]"), Some(JsonVal::Arr(vec![])));
+        assert_eq!(json_parse(b"{}"), Some(JsonVal::Obj(vec![])));
+        assert_eq!(json_parse(b"\"solto\""), Some(JsonVal::Str("solto".into())));
+        assert_eq!(json_parse(b"-12"), Some(JsonVal::Num("-12".into(), -12.0)));
+        assert_eq!(json_parse(b"false"), Some(JsonVal::Bool(false)));
+        assert_eq!(json_parse(b"null"), Some(JsonVal::Null));
+        assert_eq!(
+            json_parse(b"\"a\\nb\\t\\r\\f\\b\\/\\\\\\\"\\u00e9\\ud83d\\ude00\""),
+            Some(JsonVal::Str("a\nb\t\r\u{c}\u{8}/\\\"é😀".into()))
+        );
+        assert_eq!(json_parse(b"\"a\\xb\""), None);
+        assert_eq!(json_parse(b"01"), None);
+        assert_eq!(json_parse(b"1e"), None);
+        assert_eq!(json_parse(b".5"), None);
+        assert_eq!(json_parse(b"+1"), None);
+        assert_eq!(json_parse(b""), None);
+        assert_eq!(json_parse(b"{"), None);
+        assert_eq!(json_parse(b"[1,"), None);
+        assert_eq!(json_parse(b"{'a':1}"), None);
+        assert_eq!(json_parse(b"{\"a\":}"), None);
+        assert_eq!(json_parse(b"{\"a\":1} resto"), None);
+        assert_eq!(json_parse(b"nul"), None);
+        assert_eq!(json_parse(b"[1 2]"), None);
+    }
+
+    #[test]
+    fn php_int_str_nas_bordas() {
+        assert_eq!(php_int_str("42"), 42);
+        assert_eq!(php_int_str("  -17xyz"), -17);
+        assert_eq!(php_int_str("+8"), 8);
+        assert_eq!(php_int_str("abc"), 0);
+        assert_eq!(php_int_str(""), 0);
+        assert_eq!(php_int_str("-"), 0);
+        assert_eq!(php_int_str("1e3"), 1);
+        assert_eq!(php_int_str("007"), 7);
+        assert_eq!(php_int_str("99999999999999999999"), i64::MAX);
+        assert_eq!(php_int_str("-99999999999999999999"), i64::MIN);
+    }
+
+    #[test]
+    fn numero_format_2_casos() {
+        assert_eq!(numero_format_2(0.0), "0.00");
+        assert_eq!(numero_format_2(1.5), "1.50");
+        assert_eq!(numero_format_2(1024.0), "1,024.00");
+        assert_eq!(numero_format_2(1234567.891), "1,234,567.89");
+        assert_eq!(numero_format_2(2.675), "2.68");
+        assert_eq!(numero_format_2(1.005), "1.01");
+        assert_eq!(numero_format_2(0.125), "0.13");
+        assert_eq!(numero_format_2(0.005), "0.01");
+        assert_eq!(numero_format_2(999.999), "1,000.00");
+        assert_eq!(numero_format_2(1000000.0), "1,000,000.00");
+        assert_eq!(numero_format_2(-1.5), "-1.50");
+        assert_eq!(numero_format_2(-0.004), "0.00");
+        assert_eq!(numero_format_2(-0.5), "-0.50");
+    }
+
+    #[test]
+    fn crc32_vetores_do_php() {
+        assert_eq!(crc32(b""), 0);
+        assert_eq!(crc32(b"a"), 3904355907);
+        assert_eq!(crc32(b"abc"), 891568578);
+        assert_eq!(
+            crc32(b"The quick brown fox jumps over the lazy dog"),
+            1095738169
+        );
+    }
+
+    #[test]
+    fn sha256_vetores_conhecidos() {
+        assert_eq!(
+            sha256_hex(b""),
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        );
+        assert_eq!(
+            sha256_hex(b"abc"),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+        assert_eq!(
+            sha256_hex(b"conteudo editado"),
+            "e2927a9a82864f9939c054bc068595824f6430ed42f52ebc3d37ffcc387d5f2a"
+        );
+        // Vetores longos (56 e 112 bytes): cruzam blocos e a borda do
+        // preenchimento.
+        assert_eq!(
+            sha256_hex(b"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq"),
+            "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1"
+        );
+        assert_eq!(
+            sha256_hex(b"abcdefghbcdefghicdefghijdefghijkefghijklfghijklmghijklmnhijklmnoijklmnopjklmnopqklmnopqrlmnopqrsmnopqrstnopqrstu"),
+            "cf5b16a778af8380036ce59e7b0492370b249b11e8f07a51afac45037afee9d1"
+        );
     }
 
     #[test]

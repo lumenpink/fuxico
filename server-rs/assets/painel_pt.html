@@ -1,0 +1,1457 @@
+<!DOCTYPE html>
+<html lang="pt">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>FUXICO - PAINEL INTERNO // COFRE DE FOFOCAS</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Anton&family=Space+Mono:ital,wght@0,400;0,700;1,400&family=Space+Grotesk:wght@500;700&display=swap" rel="stylesheet">
+    <style>
+        :root {
+            --bg-color: #121016;
+            --card-bg: #1a1622;
+            --card-surface: #221c2e;
+            --text-main: #f5f4ef;
+            --text-muted: #9f97ad;
+            --acid-yellow: #e2f835;
+            --acid-yellow-hover: #ccee22;
+            --electric-pink: #ff2a85;
+            --tape-black: #0a080d;
+            --border-width: 2px;
+            --border-color: #383047;
+            --border-acid: #e2f835;
+            --font-display: 'Anton', -apple-system, sans-serif;
+            --font-heading: 'Space Grotesk', -apple-system, sans-serif;
+            --font-mono: 'Space Mono', monospace;
+            --shadow-hard: 4px 4px 0px #0a080d;
+            --shadow-acid: 4px 4px 0px #e2f835;
+            --shadow-pink: 4px 4px 0px #ff2a85;
+        }
+
+        * { box-sizing: border-box; margin: 0; padding: 0; }
+
+        body {
+            font-family: var(--font-mono);
+            background-color: var(--bg-color);
+            background-image: 
+                radial-gradient(circle, rgba(226, 248, 53, 0.05) 1.5px, transparent 1.5px),
+                radial-gradient(circle at 10% 20%, rgba(255, 42, 133, 0.08) 0%, transparent 40%),
+                radial-gradient(circle at 90% 80%, rgba(226, 248, 53, 0.06) 0%, transparent 40%);
+            background-size: 20px 20px, 100% 100%, 100% 100%;
+            color: var(--text-main);
+            min-height: 100vh;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            padding: 24px 16px;
+        }
+
+        .duct-tape {
+            position: absolute;
+            top: -2px;
+            left: 50%;
+            transform: translateX(-50%) rotate(-2.5deg);
+            background: rgba(226, 248, 53, 0.96);
+            color: #000;
+            font-family: var(--font-display);
+            font-size: 0.75rem;
+            letter-spacing: 2px;
+            padding: 4px 34px;
+            box-shadow: 3px 3px 0px rgba(0,0,0,0.6);
+            z-index: 10;
+            user-select: none;
+            text-transform: uppercase;
+            clip-path: polygon(
+                0% 4px, 4px 0%, 8px 3px, 12px 0%, 100% 0%, 
+                97% 6px, 100% 12px, 98% 18px, 100% 100%, 
+                96% 96%, 92% 100%, 88% 97%, 0% 100%, 
+                3% 82%, 0% 64%, 2% 48%, 0% 32%, 3% 16%
+            );
+        }
+
+        .container {
+            position: relative;
+            width: 100%;
+            max-width: 960px;
+            background: var(--card-bg);
+            border: 2px solid var(--border-color);
+            box-shadow: 8px 12px 0px #0a080d, 8px 12px 0px 2px var(--electric-pink);
+            padding: 34px 24px 28px 24px;
+            margin-top: 14px;
+            position: relative;
+        }
+
+        .trans-stripe {
+            display: flex;
+            flex-direction: column;
+            width: 100%;
+            height: 14px;
+            margin-bottom: 20px;
+            border-bottom: 2px solid #000;
+        }
+
+        .trans-stripe.bottom {
+            margin-top: 24px;
+            margin-bottom: 0;
+            border-top: 2px solid #000;
+            border-bottom: none;
+        }
+
+        .trans-stripe-line { flex: 1; width: 100%; }
+        .trans-stripe-line.blue { background-color: #5BCEFA; }
+        .trans-stripe-line.pink { background-color: #F5A9B8; }
+        .trans-stripe-line.white { background-color: #FFFFFF; }
+
+        .top-bar {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            border-bottom: 2px dashed var(--border-color);
+            padding-bottom: 18px;
+            margin-bottom: 24px;
+            flex-wrap: wrap;
+            gap: 16px;
+        }
+
+        .brand-box {
+            display: flex;
+            flex-direction: column;
+        }
+
+        .brand {
+            font-family: var(--font-display);
+            font-size: 2.8rem;
+            line-height: 0.9;
+            color: var(--acid-yellow);
+            text-shadow: 4px 4px 0px #000, 4px 4px 0px 1px var(--electric-pink);
+            letter-spacing: 2px;
+        }
+
+        .tagline {
+            font-size: 0.8rem;
+            color: var(--electric-pink);
+            font-weight: 700;
+            letter-spacing: 1px;
+            margin-top: 4px;
+            text-transform: uppercase;
+        }
+
+        .lang-switch {
+            display: flex;
+            gap: 4px;
+            background: #0a080d;
+            padding: 2px;
+            border: 1px solid var(--border-color);
+        }
+
+        .lang-btn {
+            background: transparent;
+            border: none;
+            color: var(--text-muted);
+            font-family: var(--font-mono);
+            font-size: 0.75rem;
+            font-weight: 700;
+            padding: 4px 10px;
+            cursor: pointer;
+        }
+
+        .lang-btn.active {
+            background: var(--acid-yellow);
+            color: #000;
+            box-shadow: 1px 1px 0px #000;
+        }
+
+        .btn-action-icon {
+            background: var(--card-surface);
+            border: 1px solid var(--border-color);
+            color: var(--text-main);
+            font-family: var(--font-mono);
+            font-size: 0.8rem;
+            padding: 6px 12px;
+            cursor: pointer;
+            box-shadow: 2px 2px 0px #000;
+            text-decoration: none;
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+            text-transform: uppercase;
+            font-weight: 700;
+        }
+
+        .btn-action-icon:hover {
+            border-color: var(--acid-yellow);
+            color: var(--acid-yellow);
+        }
+
+        .btn-delete {
+            border-color: var(--electric-pink);
+            color: var(--electric-pink);
+        }
+
+        .btn-delete:hover {
+            background: var(--electric-pink);
+            color: #fff;
+        }
+
+        .form-control {
+            width: 100%;
+            background: var(--card-surface);
+            border: 1px solid var(--border-color);
+            padding: 12px 14px;
+            color: var(--text-main);
+            font-family: var(--font-mono);
+            font-size: 0.95rem;
+            outline: none;
+        }
+
+        .form-control:focus {
+            border-color: var(--acid-yellow);
+            box-shadow: 2px 2px 0px var(--acid-yellow);
+        }
+
+        .btn-action {
+            width: 100%;
+            background: var(--acid-yellow);
+            color: #000;
+            border: 2px solid #000;
+            box-shadow: 4px 4px 0px #000, 4px 4px 0px 2px var(--electric-pink);
+            padding: 14px 20px;
+            font-family: var(--font-heading);
+            font-weight: 700;
+            font-size: 1.05rem;
+            text-transform: uppercase;
+            letter-spacing: 1px;
+            cursor: pointer;
+            transition: all 0.1s ease;
+            margin-top: 12px;
+        }
+
+        .btn-action:hover {
+            background: var(--acid-yellow-hover);
+            transform: translate(-1px, -1px);
+        }
+
+        /* Stats */
+        .stats-grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+            gap: 12px;
+            margin-bottom: 24px;
+        }
+
+        .stat-card {
+            background: var(--tape-black);
+            border: 1px solid var(--border-color);
+            padding: 14px;
+            text-align: center;
+            box-shadow: 3px 3px 0px rgba(0,0,0,0.5);
+        }
+
+        .stat-val {
+            font-family: var(--font-display);
+            font-size: 2rem;
+            color: var(--acid-yellow);
+        }
+
+        .stat-label {
+            font-size: 0.75rem;
+            font-weight: 700;
+            color: var(--text-muted);
+            text-transform: uppercase;
+            letter-spacing: 0.5px;
+            margin-top: 4px;
+        }
+
+        .filter-row {
+            display: flex;
+            gap: 12px;
+            margin-bottom: 20px;
+            flex-wrap: wrap;
+        }
+
+        .dash-table {
+            width: 100%;
+            border-collapse: collapse;
+            font-size: 0.85rem;
+        }
+
+        .dash-table th {
+            background: var(--tape-black);
+            color: var(--acid-yellow);
+            font-family: var(--font-heading);
+            font-weight: 700;
+            text-transform: uppercase;
+            letter-spacing: 1px;
+            padding: 12px;
+            text-align: left;
+            border-bottom: 2px solid var(--border-color);
+        }
+
+        .dash-table td {
+            padding: 12px;
+            border-bottom: 1px solid var(--border-color);
+            background: var(--card-bg);
+        }
+
+        .dash-table tr:hover td {
+            background: var(--card-surface);
+        }
+
+        .badge {
+            display: inline-block;
+            padding: 2px 8px;
+            font-size: 0.7rem;
+            font-weight: 700;
+            text-transform: uppercase;
+            border: 1px solid #000;
+            box-shadow: 1px 1px 0px #000;
+        }
+
+        .badge-file { background: var(--acid-yellow); color: #000; }
+        .badge-doc { background: #c084fc; color: #000; }
+        .badge-gist { background: #34d399; color: #000; }
+        .badge-git { background: #f05032; color: #fff; }
+        .badge-url { background: #38bdf8; color: #000; }
+        .badge-oneshot { background: var(--electric-pink); color: #fff; }
+
+        .dash-tabs {
+            display: flex;
+            gap: 8px;
+            margin-bottom: 20px;
+            border-bottom: 2px solid var(--border-color);
+            padding-bottom: 8px;
+        }
+
+        .dash-tab-btn {
+            background: transparent;
+            border: 1px solid var(--border-color);
+            color: var(--text-muted);
+            font-family: var(--font-heading);
+            font-size: 0.85rem;
+            font-weight: 700;
+            padding: 8px 16px;
+            cursor: pointer;
+            text-transform: uppercase;
+            box-shadow: 2px 2px 0px #000;
+        }
+
+        .dash-tab-btn.active {
+            background: var(--acid-yellow);
+            color: #000;
+            border-color: #000;
+            box-shadow: 2px 2px 0px var(--electric-pink);
+        }
+
+        .user-badge {
+            display: inline-flex;
+            align-items: center;
+            gap: 8px;
+            background: var(--tape-black);
+            border: 1px solid var(--acid-yellow);
+            color: var(--text-main);
+            font-family: var(--font-mono);
+            font-size: 0.8rem;
+            font-weight: 700;
+            padding: 6px 14px;
+            box-shadow: 2px 2px 0px #000;
+        }
+
+        /* Modal */
+        .modal {
+            display: none;
+            position: fixed;
+            top: 0; left: 0; width: 100%; height: 100%;
+            background: rgba(10, 8, 13, 0.85);
+            backdrop-filter: blur(5px);
+            z-index: 999;
+            align-items: center;
+            justify-content: center;
+            padding: 20px;
+        }
+
+        .modal.open { display: flex; }
+
+        .modal-card {
+            background: var(--card-bg);
+            border: 2px solid var(--acid-yellow);
+            box-shadow: 8px 8px 0px var(--electric-pink);
+            max-width: 90vw;
+            max-height: 90vh;
+            padding: 24px;
+            position: relative;
+            overflow: auto;
+        }
+
+        .modal-close {
+            position: absolute;
+            top: 10px;
+            right: 14px;
+            background: var(--electric-pink);
+            color: #fff;
+            border: 1px solid #000;
+            font-family: var(--font-mono);
+            font-size: 1.2rem;
+            padding: 2px 8px;
+            cursor: pointer;
+            box-shadow: 2px 2px 0px #000;
+        }
+
+        .footer {
+            margin-top: 24px;
+            text-align: center;
+            font-size: 0.8rem;
+            color: var(--text-muted);
+            letter-spacing: 0.5px;
+        }
+
+        .footer a {
+            color: var(--acid-yellow);
+            text-decoration: none;
+        }
+
+        .footer a:hover {
+            text-decoration: underline;
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <div class="trans-stripe" role="img" aria-label="Faixa do Orgulho Trans">
+            <div class="trans-stripe-line blue"></div>
+            <div class="trans-stripe-line pink"></div>
+            <div class="trans-stripe-line white"></div>
+            <div class="trans-stripe-line pink"></div>
+            <div class="trans-stripe-line blue"></div>
+        </div>
+        <div class="duct-tape">COFRE // PAINEL RESTRITO</div>
+
+        <header class="top-bar">
+            <div class="brand-box">
+                <h1 class="brand">FUXICO</h1>
+                <div class="tagline">PAINEL INTERNO // COFRE DE FOFOCAS</div>
+            </div>
+            <div class="lang-switch">
+                <button class="lang-btn active" onclick="setLanguage('pt')">PT</button>
+                <button class="lang-btn " onclick="setLanguage('en')">EN</button>
+            </div>
+        </header>
+
+        <!-- 1. Login View -->
+        <section id="loginView" style="display:none; max-width:480px; margin: 20px auto 40px auto; text-align:center;">
+            <div style="background:var(--tape-black); border:2px solid var(--electric-pink); padding:28px 24px; box-shadow:6px 6px 0px #000;">
+                <h2 style="font-family:var(--font-heading); font-size:1.4rem; color:var(--acid-yellow); margin-bottom:10px;">Área Restrita // Identifique-se, comadre</h2>
+                <p style="color:var(--text-muted); font-size:0.85rem; line-height:1.5; margin-bottom:20px;">Informe o token mestre de autorização para abrir o cofre de arquivos.</p>
+                <div style="margin-bottom:14px;">
+                    <input type="password" id="painelTokenInput" class="form-control" placeholder="Deixe em branco para gerar aleatória ou digite sua chave" style="text-align:center;">
+                </div>
+                <button type="button" class="btn-action" onclick="unlockVault()">Destrancar Cofre ➔</button>
+                <div id="loginError" style="display:none; color:var(--electric-pink); margin-top:14px; font-size:0.85rem; font-weight:700;"></div>
+            </div>
+            <div style="margin-top:20px;">
+                <a href="/" class="btn-action-icon">← Soltar Fofoca (Home)</a>
+            </div>
+        </section>
+
+        <!-- 2. Dashboard View -->
+        <section id="dashView" style="display:none;">
+            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:20px; flex-wrap:wrap; gap:10px;">
+                <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
+                    <a href="/" class="btn-action-icon">← Soltar Fofoca (Home)</a>
+                    <div id="userBadge" class="user-badge" style="display:none;"></div>
+                </div>
+                <button type="button" class="btn-action-icon btn-delete" onclick="logoutVault()">Sair do Cofre ✖</button>
+            </div>
+
+            <!-- Dashboard Sub Tabs -->
+            <div id="dashNavTabs" class="dash-tabs">
+                <button id="tabBtnItems" class="dash-tab-btn active" onclick="switchDashTab('items')">Fofocas &amp; Arquivos</button>
+                <button id="tabBtnUsers" class="dash-tab-btn" style="display:none;" onclick="switchDashTab('users')">Fuxiqueiras &amp; Fichas</button>
+            </div>
+
+            <!-- Tab 1: Fofocas & Arquivos -->
+            <div id="dashItemsSection">
+                <div class="stats-grid">
+                    <div class="stat-card">
+                        <div id="statFiles" class="stat-val">0</div>
+                        <div class="stat-label">Arquivos no Ar</div>
+                    </div>
+                    <div class="stat-card">
+                        <div id="statUrls" class="stat-val">0</div>
+                        <div class="stat-label">Links Espalhados</div>
+                    </div>
+                    <div class="stat-card">
+                        <div id="statBytes" class="stat-val">0 MB</div>
+                        <div class="stat-label">Volume da Fofoca</div>
+                    </div>
+                    <div class="stat-card">
+                        <div id="statViews" class="stat-val">0</div>
+                        <div class="stat-label">Bisbilhotadas</div>
+                    </div>
+                </div>
+
+                <div class="filter-row">
+                    <input type="text" id="dashSearch" class="form-control" style="flex:2; min-width:180px;" placeholder="Buscar fofoca por slug ou nome..." oninput="debounce(loadDashboard, 300)()">
+                    <select id="dashType" class="form-control" style="flex:1; min-width:130px;" onchange="loadDashboard()">
+                        <option value="">Tudo que tá rolando</option>
+                        <option value="file">Só arquivos</option>
+                        <option value="doc">Só documentos Markdown</option>
+                        <option value="gist">Só Gists</option>
+                        <option value="git">Só Repositórios Git</option>
+                        <option value="url">Só links encurtados</option>
+                    </select>
+                    <select id="dashUser" class="form-control" style="flex:1; min-width:140px; display:none;" onchange="loadDashboard()">
+                        <option value="">Todas as fuxiqueiras</option>
+                        <option value="none">Sem dona / Anônimo</option>
+                    </select>
+                    <div style="display:flex; gap:6px; align-items:center; flex:1; min-width:220px;">
+                        <input type="date" id="dashDateFrom" class="form-control" style="flex:1;" title="A partir de" onchange="loadDashboard()">
+                        <span style="color:var(--text-muted); font-size:0.85rem;">→</span>
+                        <input type="date" id="dashDateTo" class="form-control" style="flex:1;" title="Até a data" onchange="loadDashboard()">
+                    </div>
+                    <button type="button" class="btn-action-icon" style="padding:6px 12px; font-size:0.8rem;" title="Limpar filtros" onclick="clearDashboardFilters()">✕ Limpar filtros</button>
+                    <button type="button" id="btnBulkDelete" class="btn-action-icon btn-delete" style="display:none; padding:6px 12px; font-size:0.8rem; border-color:var(--electric-pink); color:var(--electric-pink);" title="Excluir Filtrados" onclick="confirmBulkDelete()">🗑️ Excluir Filtrados (<span id="bulkDeleteCount">0</span>)</button>
+                </div>
+
+                <div style="overflow-x:auto;">
+                    <table class="dash-table">
+                        <thead>
+                            <tr>
+                                <th>Slug / Fofoca</th>
+                                <th id="thAuthor" style="display:none;">Autora</th>
+                                <th>Tipo</th>
+                                <th>Tamanho</th>
+                                <th>Destino</th>
+                                <th>Bisbilhotadas</th>
+                                <th>Ações</th>
+                            </tr>
+                        </thead>
+                        <tbody id="dashTableBody">
+                            <tr>
+                                <td colspan="6" style="text-align:center; color:var(--text-muted);">Manda o token de autorização acima pra fiscalizar o cofre.</td>
+                            </tr>
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+
+            <!-- Tab 2: Fuxiqueiras & Fichas (Admin Only) -->
+            <div id="dashUsersSection" style="display:none;">
+                <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:16px; flex-wrap:wrap; gap:10px;">
+                    <h3 style="font-family:var(--font-heading); font-size:1.1rem; color:var(--acid-yellow); text-transform:uppercase; letter-spacing:1px;">Gestão de Fuxiqueiras &amp; Fichas de Acesso</h3>
+                    <button type="button" class="btn-action-icon" style="border-color:var(--acid-yellow); color:var(--acid-yellow);" onclick="openNewUserModal()">+ Nova Fuxiqueira</button>
+                </div>
+
+                <div style="overflow-x:auto;">
+                    <table class="dash-table">
+                        <thead>
+                            <tr>
+                                <th>Fuxiqueira</th>
+                                <th>Papel</th>
+                                <th>Ficha (Token)</th>
+                                <th>Cadastrada em</th>
+                                <th>Ações</th>
+                            </tr>
+                        </thead>
+                        <tbody id="usersTableBody">
+                            <tr>
+                                <td colspan="5" style="text-align:center; color:var(--text-muted);">Nenhuma fuxiqueira cadastrada ainda.</td>
+                            </tr>
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+        </section>
+
+        <div class="trans-stripe bottom" role="img" aria-label="Faixa do Orgulho Trans">
+            <div class="trans-stripe-line blue"></div>
+            <div class="trans-stripe-line pink"></div>
+            <div class="trans-stripe-line white"></div>
+            <div class="trans-stripe-line pink"></div>
+            <div class="trans-stripe-line blue"></div>
+        </div>
+    </div>
+
+    <!-- Preview Modal -->
+    <div id="previewModal" class="modal" onclick="closeModal()">
+        <div class="modal-card" onclick="event.stopPropagation()">
+            <button class="modal-close" onclick="closeModal()">×</button>
+            <div id="modalBody"></div>
+        </div>
+    </div>
+
+    <!-- New User Modal -->
+    <div id="newUserModal" class="modal" onclick="closeNewUserModal()">
+        <div class="modal-card" style="width:100%; max-width:440px;" onclick="event.stopPropagation()">
+            <button class="modal-close" onclick="closeNewUserModal()">×</button>
+            <h3 style="font-family:var(--font-heading); font-size:1.2rem; color:var(--acid-yellow); margin-bottom:16px; text-transform:uppercase;">Cadastrar Nova Fuxiqueira</h3>
+            <div style="margin-bottom:12px;">
+                <label style="display:block; font-size:0.8rem; color:var(--text-muted); margin-bottom:6px; font-weight:700;">Apelido da Fuxiqueira:</label>
+                <input type="text" id="newUsernameInput" class="form-control" placeholder="ex: babado_forte">
+            </div>
+            <div style="margin-bottom:12px;">
+                <label style="display:block; font-size:0.8rem; color:var(--text-muted); margin-bottom:6px; font-weight:700;">Ficha / Senha (opcional):</label>
+                <input type="text" id="newUserTokenInput" class="form-control" placeholder="Deixe em branco para gerar aleatória ou digite sua chave">
+            </div>
+            <div style="margin-bottom:16px;">
+                <label style="display:block; font-size:0.8rem; color:var(--text-muted); margin-bottom:6px; font-weight:700;">Papel no Fuxico:</label>
+                <select id="newUserRoleSelect" class="form-control">
+                    <option value="member">Fuxiqueira (Membra)</option>
+                    <option value="admin">Fuxiqueira-mor (Admin)</option>
+                </select>
+            </div>
+            <button type="button" class="btn-action" style="margin-top:0;" onclick="submitNewUser()">Emitir Ficha ⚡</button>
+            <div id="newUserError" style="display:none; color:var(--electric-pink); margin-top:12px; font-size:0.85rem; font-weight:700;"></div>
+            <div id="newUserSuccess" style="display:none; margin-top:14px; background:var(--tape-black); border:1px solid var(--acid-yellow); padding:12px;">
+                <p style="font-size:0.8rem; color:var(--text-muted); margin-bottom:6px;">Fuxiqueira criada com sucesso! Copie a ficha de acesso:</p>
+                <div style="display:flex; gap:8px;">
+                    <input type="text" id="createdTokenDisplay" class="form-control" readonly style="font-size:0.8rem;">
+                    <button type="button" class="btn-action-icon" onclick="copyCreatedToken()">Copiar</button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Modal: Ajustar Parâmetros do Fuxico -->
+    <div id="editItemModal" class="modal" onclick="closeEditItemModal()">
+        <div class="modal-card" style="width:100%; max-width:520px;" onclick="event.stopPropagation()">
+            <button class="modal-close" onclick="closeEditItemModal()">×</button>
+            <h3 style="font-family:var(--font-heading); font-size:1.2rem; color:var(--acid-yellow); margin-bottom:16px; text-transform:uppercase;">Ajustar Parâmetros do Fuxico</h3>
+            <div id="editItemError" style="display:none; color:var(--electric-pink); margin-bottom:12px; font-size:0.85rem; font-weight:700;"></div>
+            <div id="editItemSuccess" style="display:none; color:var(--acid-green); margin-bottom:12px; font-size:0.85rem; font-weight:700;"></div>
+
+            <input type="hidden" id="editItemSlug">
+
+            <div style="margin-bottom:12px;">
+                <label style="display:block; font-size:0.8rem; color:var(--text-muted); margin-bottom:6px; font-weight:700;">Nome do Arquivo / Título:</label>
+                <input type="text" id="editItemNameInput" class="form-control">
+            </div>
+
+            <div id="editItemTargetUrlGroup" style="margin-bottom:12px; display:none;">
+                <label style="display:block; font-size:0.8rem; color:var(--text-muted); margin-bottom:6px; font-weight:700;">URL de Destino:</label>
+                <input type="text" id="editItemTargetUrlInput" class="form-control">
+            </div>
+
+            <div style="margin-bottom:12px;">
+                <label style="display:block; font-size:0.8rem; color:var(--text-muted); margin-bottom:6px; font-weight:700;">Prazo de Expiração:</label>
+                <select id="editItemExpiresSelect" class="form-control">
+                    <option value="keep">Manter atual</option>
+                    <option value="never">Sem expiração (Perpétuo)</option>
+                    <option value="1h">+1 Hora</option>
+                    <option value="24h">+24 Horas</option>
+                    <option value="7d">+7 Dias</option>
+                    <option value="30d">+30 Dias</option>
+                </select>
+            </div>
+
+            <div style="margin-bottom:12px;">
+                <label style="display:block; font-size:0.8rem; color:var(--text-muted); margin-bottom:6px; font-weight:700;">Limite de Downloads (vazio para ilimitado):</label>
+                <input type="number" id="editItemMaxDownloadsInput" class="form-control" min="1" placeholder="ex: 5">
+            </div>
+
+            <div style="margin-bottom:16px;">
+                <label style="display:flex; align-items:center; gap:8px; font-size:0.85rem; color:var(--text-main); cursor:pointer;">
+                    <input type="checkbox" id="editItemOneshotCheckbox">
+                    Modo Queima (apagar logo após o primeiro acesso)
+                </label>
+            </div>
+
+            <div id="editItemTypeGroup" style="margin-bottom:12px; display:none;">
+                <label style="display:block; font-size:0.8rem; color:var(--text-muted); margin-bottom:6px; font-weight:700;">Tipo de Exibição:</label>
+                <select id="editItemTypeSelect" class="form-control" onchange="toggleModalThemeGroup()">
+                    <option value="keep">Manter atual</option>
+                    <option value="file">Arquivo normal (Download direto)</option>
+                    <option value="doc">Documento renderizado (Markdown com Joaju)</option>
+                </select>
+            </div>
+
+            <div id="editItemThemeGroup" style="margin-bottom:12px; display:none;">
+                <label style="display:block; font-size:0.8rem; color:var(--text-muted); margin-bottom:6px; font-weight:700;">Tema Padrão:</label>
+                <select id="editItemThemeSelect" class="form-control">
+                    <option value="keep">Manter atual</option>
+                    <option value="zine">Zine (Punk / Trans / DIY)</option>
+                    <option value="acad">Acad (Minimalista / Acadêmico)</option>
+                </select>
+            </div>
+
+            <div id="editItemRebakeGroup" style="margin-bottom:12px; display:none;">
+                <label style="display:flex; align-items:center; gap:8px; font-size:0.85rem; color:var(--text-main); cursor:pointer;">
+                    <input type="checkbox" id="editItemRebakeCheckbox">
+                    Recompilar HTML e diagramas Joaju
+                </label>
+            </div>
+
+            <div id="editItemHashGroup" style="margin-bottom:16px;">
+                <label style="display:block; font-size:0.8rem; color:var(--text-muted); margin-bottom:4px; font-weight:700;">Checksum SHA-256:</label>
+                <div style="display:flex; gap:6px;">
+                    <input type="text" id="editItemHashDisplay" class="form-control" readonly style="font-family:var(--font-mono); font-size:0.75rem;">
+                    <button class="btn-action-icon" type="button" onclick="recalcItemHash()" style="white-space:nowrap;">Recalcular Hash</button>
+                </div>
+            </div>
+
+            <div style="display:flex; justify-content:flex-end; gap:8px;">
+                <button type="button" class="btn-action-icon" onclick="closeEditItemModal()">Cancelar</button>
+                <button type="button" class="btn btn-primary" onclick="submitEditItem()" style="padding:8px 16px;">Salvar Parâmetros ⚡</button>
+            </div>
+        </div>
+    </div>
+
+    <footer class="footer">
+        <p style="margin-bottom: 8px;">Orgulhosamente produzido por uma <a href="https://pt.wikipedia.org/wiki/Travesti_(identidade_de_g%C3%AAnero)" target="_blank" rel="noopener noreferrer" style="color:var(--electric-pink); font-weight:700;">travesti latina</a> :)</p>
+        <p><strong>FUXICO</strong> // <a href="https://codeberg.org/lumenpink/fuxico" target="_blank" rel="noopener noreferrer">Codeberg</a> // 100% 0x0.st &amp; rustypaste drop-in protocol</p>
+    </footer>
+
+    <script>
+        const I18N = {"app_name":"FUXICO","tagline":"A mal\u00edcia popular do boca a boca","brand_sub":"Envios ef\u00eameros e links curtos","brand_sub_line1":"Envios ef\u00eameros","brand_sub_line2":"e links curtos","cultural_badge":"\ud83c\udff3\ufe0f\u200d\u26a7\ufe0f Fervo \u0026 tecnologia travesti latina","drop_idle":"Larga a pedrada aqui.","drop_sub":"ou clique para catar o babado nos arquivos","drop_drag":"Pode largar que a gente espalha!","btn_upload":"Solta o verbo \u26a1","btn_uploading":"Espalhando o baf\u00e3o...","tab_file":"Arquivo","tab_url":"Encurtar URL","tab_dash":"Fofocas no Ar","opt_burn":"Queima de arquivo \/ Desaquenda (some no 1\u00ba download)","opt_secret":"Aquendar fofoca (slug cifrado de 16 caracteres)","opt_resenha":"\u2702 Destilar artigo na borda (Resenha)","opt_doc":"Renderizar Markdown como P\u00e1gina (Fuxico Doc)","opt_expires":"Validade da fofoca:","exp_none":"At\u00e9 algu\u00e9m descobrir (sem expira\u00e7\u00e3o)","exp_1h":"1 hora de fofoca quente","exp_24h":"24 horas","exp_7d":"7 dias","exp_30d":"30 dias","custom_name_placeholder":"Apelido do babado (opcional)","url_placeholder":"https:\/\/exemplo.com\/babado-forte","btn_shorten":"Encurtar fofoca \u26a1","token_label":"Ficha \/ Senha (opcional):","token_placeholder":"Deixe em branco para gerar aleat\u00f3ria ou digite sua chave","token_public":"Modo p\u00fablico ativo: qualquer um pode fuxicar sem token!","stat_files":"Arquivos no Ar","stat_urls":"Links Espalhados","stat_bytes":"Volume da Fofoca","stat_views":"Bisbilhotadas","dash_search":"Buscar fofoca por slug ou nome...","dash_filter_all":"Tudo que t\u00e1 rolando","dash_filter_files":"S\u00f3 arquivos","dash_filter_urls":"S\u00f3 links encurtados","dash_filter_docs":"S\u00f3 documentos Markdown","dash_filter_gists":"S\u00f3 Gists","dash_filter_gits":"S\u00f3 Reposit\u00f3rios Git","dash_filter_all_users":"Todas as fuxiqueiras","dash_filter_anon_user":"Sem dona \/ An\u00f4nimo","dash_date_from":"A partir de","dash_date_to":"At\u00e9 a data","dash_clear_filters":"Limpar filtros","dash_btn_bulk_delete":"Excluir Filtrados","dash_bulk_confirm":"Tem certeza que deseja apagar definitivamente as {count} fofocas que atendem ao filtro aplicado? Esta a\u00e7\u00e3o \u00e9 irrevers\u00edvel.","dash_bulk_success":"{count} fofocas exclu\u00eddas com sucesso!","opt_gist":"Empacotar como Gist (m\u00faltiplos arquivos)","tip_gist":"Empacota m\u00faltiplos arquivos em um Gist com abas, preview de README e download em ZIP.","tab_gist":"Gist","opt_git":"Reposit\u00f3rio Git ef\u00eamero","tip_git":"Cria reposit\u00f3rio Git com Git HTTP Smart Protocol, clone, push e baking est\u00e1tico.","tab_git":"Git","dash_empty":"Nenhum babado encontrado no cofre.","dash_auth_required":"Manda o token de autoriza\u00e7\u00e3o acima pra fiscalizar o cofre.","col_slug":"Slug \/ Fofoca","col_type":"Tipo","col_size":"Tamanho","col_exp":"Destino","col_views":"Bisbilhotadas","col_actions":"A\u00e7\u00f5es","act_copy":"Copiar","act_view":"Espiar","act_open":"Abrir","act_delete":"Queimar","painel_title":"PAINEL INTERNO \/\/ COFRE DE FOFOCAS","painel_login_title":"\u00c1rea Restrita \/\/ Identifique-se, comadre","painel_login_desc":"Informe o token mestre de autoriza\u00e7\u00e3o para abrir o cofre de arquivos.","painel_login_btn":"Destrancar Cofre \u2794","painel_logout_btn":"Sair do Cofre \u2716","painel_back_home":"\u2190 Soltar Fofoca (Home)","dl_title":"Fuxico | Baixar o babado","dl_subtitle":"Algu\u00e9m mandou esse babado pra voc\u00ea.","dl_btn":"Baixar o babado \ud83d\udce6","dl_warning_burn":"\u26a0\ufe0f Aviso: assim que o download terminar, esse arquivo evapora do servidor.","err_404_title":"Essa fofoca j\u00e1 prescreveu","err_404_desc":"Essa fofoca j\u00e1 prescreveu (ou o link foi digitado errado).","err_410_title":"Tarde demais. Esse segredo j\u00e1 foi recolhido.","err_410_desc":"Esse pacote era queima-de-arquivo e j\u00e1 evaporou depois do primeiro acesso.","back_home":"Voltar pro in\u00edcio e fuxicar outra coisa","copy_success":"Babado copiado! Vai l\u00e1 espalhar o baf\u00e3o.","delete_confirm":"Tem certeza que quer desaquendar e queimar esse babado pra sempre?","footer_credit_prefix":"Orgulhosamente produzido por uma","footer_travesti_text":"travesti latina","footer_travesti_link":"https:\/\/pt.wikipedia.org\/wiki\/Travesti_(identidade_de_g%C3%AAnero)","tip_burn":"\ud83c\udff3\ufe0f\u200d\u26a7\ufe0f No Pajub\u00e1: Desaquenda \u00e9 soltar, revelar. \u26a1 T\u00e9cnico: O arquivo evapora permanentemente do disco imediatamente ap\u00f3s o primeiro download.","tip_secret":"\ud83c\udff3\ufe0f\u200d\u26a7\ufe0f No Pajub\u00e1: Aquendar \u00e9 guardar, esconder e proteger a sete chaves. \u26a1 T\u00e9cnico: Gera uma URL com slug cifrado de 16 caracteres de alta entropia para impedir que curiosos adivinhem ou escaneiem o link.","tip_resenha":"Destila o conte\u00fado editorial do link via motor Resenha, removendo ru\u00eddos e an\u00fancios, empacotando imagens e gerando um Fuxico Doc limpo e completo.","tip_doc":"\u26a1 T\u00e9cnico: Compila Markdown para HTML est\u00e1tico standalone com skins Trava Zine e Acad\u00eamico Depressivo (?acad=true).","tip_expires":"Tempo de reten\u00e7\u00e3o do babado antes de prescrever e ser purgado automaticamente do cofre.","tip_custom_name":"Defina um apelido personalizado para a URL (ex: fuxico.cc\/meu-babado) em vez de um c\u00f3digo gerado aleatoriamente.","tip_token":"Chave de autoriza\u00e7\u00e3o para fiscalizar o cofre no painel e subir arquivos em inst\u00e2ncias privadas.","tip_shorten_url":"Cole qualquer link longo da web para encurtar e espalhar.","tab_fuxiqueiras":"Fuxiqueiras \u0026 Fichas","tab_fofocas":"Fofocas \u0026 Arquivos","role_admin":"Fuxiqueira-mor (Admin)","role_member":"Fuxiqueira (Membra)","col_author":"Autora","author_anon":"An\u00f4nima \/ Mestre","btn_new_user":"+ Nova Fuxiqueira","users_title":"Gest\u00e3o de Fuxiqueiras \u0026 Fichas de Acesso","users_empty":"Nenhuma fuxiqueira cadastrada ainda.","col_username":"Fuxiqueira","col_token":"Ficha (Token)","col_role":"Papel","col_created":"Cadastrada em","act_regen_token":"Regenerar Ficha","regen_confirm":"Deseja regenerar a ficha de acesso desta fuxiqueira? O token anterior deixar\u00e1 de funcionar imediatamente.","delete_user_confirm":"Tem certeza que deseja desaquendar e remover esta fuxiqueira do fuxico? As fofocas dela permanecer\u00e3o no cofre como an\u00f4nimas.","modal_new_user_title":"Cadastrar Nova Fuxiqueira","username_label":"Apelido da Fuxiqueira:","username_placeholder":"ex: babado_forte","role_label":"Papel no Fuxico:","btn_create_user":"Emitir Ficha \u26a1","user_created_success":"Fuxiqueira criada com sucesso! Copie a ficha de acesso:","regen_prompt":"Digite a nova ficha\/senha para a fuxiqueira (ou deixe em branco para sortear uma aleat\u00f3ria):","act_edit_params":"Ajustar","modal_edit_params_title":"Ajustar Par\u00e2metros do Fuxico","label_orig_name":"Nome do Arquivo \/ T\u00edtulo:","label_target_url":"URL de Destino:","label_expires":"Prazo de Expira\u00e7\u00e3o:","opt_exp_keep":"Manter atual","opt_exp_never":"Sem expira\u00e7\u00e3o (Perp\u00e9tuo)","opt_exp_1h":"+1 Hora","opt_exp_24h":"+24 Horas","opt_exp_7d":"+7 Dias","opt_exp_30d":"+30 Dias","label_max_downloads":"Limite de Downloads (vazio para ilimitado):","label_is_oneshot":"Modo Queima (apagar logo ap\u00f3s o primeiro acesso)","label_hash":"Checksum SHA-256:","btn_recalc_hash":"Recalcular Hash","btn_save_params":"Salvar Par\u00e2metros \u26a1","params_saved_success":"Par\u00e2metros atualizados com sucesso!","label_item_type":"Tipo de Exibi\u00e7\u00e3o:","opt_type_keep":"Manter atual","opt_type_file":"Arquivo normal (Download direto)","opt_type_doc":"Documento renderizado (Markdown com Joaju)","label_rebake_diagrams":"Recompilar HTML e diagramas Joaju","advanced_options_title":"Op\u00e7\u00f5es Avan\u00e7adas","label_default_theme":"Tema Padr\u00e3o:","opt_theme_keep":"Manter atual"};
+        const IS_PUBLIC_MODE = {{IS_PUBLIC_MODE}};
+        const loginView = document.getElementById('loginView');
+        const dashView = document.getElementById('dashView');
+        const tokenInput = document.getElementById('painelTokenInput');
+        const loginError = document.getElementById('loginError');
+
+        let currentUser = null;
+
+        function t(k) { return I18N[k] || k; }
+
+        function setLanguage(lang) {
+            const url = new URL(window.location.href);
+            url.searchParams.set('lang', lang);
+            window.location.href = url.toString();
+        }
+
+        async function init() {
+            const savedToken = localStorage.getItem('fuxico_token') || '';
+            if (savedToken) {
+                tokenInput.value = savedToken;
+            }
+
+            if (IS_PUBLIC_MODE && !savedToken) {
+                currentUser = { authenticated: false, role: 'guest', username: 'Visitante' };
+                showDashboard();
+                return;
+            }
+
+            if (savedToken) {
+                try {
+                    const res = await fetch('/api/me', { headers: { 'Authorization': 'Bearer ' + savedToken } });
+                    if (res.ok) {
+                        currentUser = await res.json();
+                        showDashboard();
+                        return;
+                    } else {
+                        showLogin();
+                        loginError.innerHTML = 'A ficha salva anteriormente foi rejeitada pelo servidor. <br><a href="#" onclick="logoutVault(); return false;" style="color:var(--accent-yellow); text-decoration:underline; font-size:0.85rem; margin-top:4px; display:inline-block;">Limpar ficha salva e digitar nova</a>';
+                        loginError.style.display = 'block';
+                        return;
+                    }
+                } catch (e) {}
+            }
+
+            showLogin();
+        }
+
+        function showLogin() {
+            loginView.style.display = 'block';
+            dashView.style.display = 'none';
+            loginError.style.display = 'none';
+        }
+
+        function showDashboard() {
+            loginView.style.display = 'none';
+            dashView.style.display = 'block';
+            updateUserUI();
+            switchDashTab('items');
+        }
+
+        function updateUserUI() {
+            const userBadge = document.getElementById('userBadge');
+            const tabBtnUsers = document.getElementById('tabBtnUsers');
+            const thAuthor = document.getElementById('thAuthor');
+            const dashUser = document.getElementById('dashUser');
+
+            if (currentUser && currentUser.authenticated) {
+                userBadge.style.display = 'inline-flex';
+                const roleName = currentUser.role === 'admin' ? t('role_admin') : t('role_member');
+                userBadge.innerHTML = '👤 <strong style="color:var(--acid-yellow);">' + escapeHtml(currentUser.username) + '</strong> <span class="badge" style="margin-left:4px; background:' + (currentUser.role === 'admin' ? 'var(--electric-pink); color:#fff;' : 'var(--acid-yellow); color:#000;') + '">' + escapeHtml(roleName) + '</span>';
+
+                if (currentUser.role === 'admin') {
+                    tabBtnUsers.style.display = 'inline-block';
+                    thAuthor.style.display = '';
+                    if (dashUser) {
+                        dashUser.style.display = 'inline-block';
+                        populateUserFilter();
+                    }
+                } else {
+                    tabBtnUsers.style.display = 'none';
+                    thAuthor.style.display = 'none';
+                    if (dashUser) dashUser.style.display = 'none';
+                }
+            } else {
+                userBadge.style.display = 'none';
+                tabBtnUsers.style.display = 'none';
+                thAuthor.style.display = 'none';
+                if (dashUser) dashUser.style.display = 'none';
+            }
+        }
+
+        async function populateUserFilter() {
+            const dashUser = document.getElementById('dashUser');
+            if (!dashUser || dashUser.dataset.loaded === 'true') return;
+            const token = localStorage.getItem('fuxico_token') || tokenInput.value.trim();
+            if (!token) return;
+
+            try {
+                const res = await fetch('/api/users', { headers: { 'Authorization': 'Bearer ' + token } });
+                if (res.ok) {
+                    const data = await res.json();
+                    if (data.users && data.users.length > 0) {
+                        const currentVal = dashUser.value;
+                        let opts = '<option value="">' + escapeHtml(t('dash_filter_all_users')) + '</option>';
+                        opts += '<option value="none">' + escapeHtml(t('dash_filter_anon_user')) + '</option>';
+                        data.users.forEach(u => {
+                            opts += '<option value="' + escapeHtml(u.id) + '">' + escapeHtml(u.username) + '</option>';
+                        });
+                        dashUser.innerHTML = opts;
+                        dashUser.value = currentVal;
+                        dashUser.dataset.loaded = 'true';
+                    }
+                }
+            } catch(e) {}
+        }
+
+        function clearDashboardFilters() {
+            document.getElementById('dashSearch').value = '';
+            document.getElementById('dashType').value = '';
+            const dashUser = document.getElementById('dashUser');
+            if (dashUser) dashUser.value = '';
+            const dashDateFrom = document.getElementById('dashDateFrom');
+            if (dashDateFrom) dashDateFrom.value = '';
+            const dashDateTo = document.getElementById('dashDateTo');
+            if (dashDateTo) dashDateTo.value = '';
+            loadDashboard();
+        }
+
+        function switchDashTab(tab) {
+            const tabBtnItems = document.getElementById('tabBtnItems');
+            const tabBtnUsers = document.getElementById('tabBtnUsers');
+            const dashItemsSection = document.getElementById('dashItemsSection');
+            const dashUsersSection = document.getElementById('dashUsersSection');
+
+            if (tab === 'items') {
+                tabBtnItems.classList.add('active');
+                tabBtnUsers.classList.remove('active');
+                dashItemsSection.style.display = 'block';
+                dashUsersSection.style.display = 'none';
+                loadDashboard();
+            } else if (tab === 'users') {
+                tabBtnUsers.classList.add('active');
+                tabBtnItems.classList.remove('active');
+                dashUsersSection.style.display = 'block';
+                dashItemsSection.style.display = 'none';
+                loadUsers();
+            }
+        }
+
+        async function unlockVault() {
+            const token = tokenInput.value.trim();
+            loginError.style.display = 'none';
+
+            if (!IS_PUBLIC_MODE && !token) {
+                loginError.innerText = 'Token mestre obrigatório.';
+                loginError.style.display = 'block';
+                return;
+            }
+
+            try {
+                const headers = token ? { 'Authorization': 'Bearer ' + token } : {};
+                const res = await fetch('/api/me', { headers });
+                if (res.ok) {
+                    currentUser = await res.json();
+                    if (token) localStorage.setItem('fuxico_token', token);
+                    showDashboard();
+                } else {
+                    let errMsg = 'Acesso negado: token incorreto ou cofre trancado.';
+                    try {
+                        const errJson = await res.json();
+                        if (errJson.message) errMsg = 'Acesso negado: ' + errJson.message;
+                    } catch(e) {}
+                    loginError.innerHTML = errMsg + ' <br><a href="#" onclick="logoutVault(); return false;" style="color:var(--accent-yellow); text-decoration:underline; font-size:0.85rem; margin-top:4px; display:inline-block;">Limpar ficha salva e tentar novamente</a>';
+                    loginError.style.display = 'block';
+                }
+            } catch (err) {
+                loginError.innerText = 'Erro ao verificar token: ' + err.message;
+                loginError.style.display = 'block';
+            }
+        }
+
+        function logoutVault() {
+            localStorage.removeItem('fuxico_token');
+            tokenInput.value = '';
+            currentUser = null;
+            showLogin();
+        }
+
+        // Enter key in token input
+        tokenInput.addEventListener('keydown', (e) => {
+            if (e.key === 'Enter') unlockVault();
+        });
+
+        async function loadDashboard() {
+            const tbody = document.getElementById('dashTableBody');
+            const token = localStorage.getItem('fuxico_token') || tokenInput.value.trim();
+            const isAdmin = currentUser && currentUser.role === 'admin';
+            const colCount = isAdmin ? 7 : 6;
+
+            if (!IS_PUBLIC_MODE && !token) {
+                tbody.innerHTML = '<tr><td colspan="' + colCount + '" style="text-align:center; color:var(--text-muted);">' + escapeHtml(t('dash_auth_required')) + '</td></tr>';
+                return;
+            }
+
+            const search = encodeURIComponent(document.getElementById('dashSearch').value.trim());
+            const type = encodeURIComponent(document.getElementById('dashType').value);
+            const userEl = document.getElementById('dashUser');
+            const userVal = userEl && userEl.value ? encodeURIComponent(userEl.value) : '';
+            const dateFromEl = document.getElementById('dashDateFrom');
+            const dateFrom = dateFromEl && dateFromEl.value ? encodeURIComponent(dateFromEl.value) : '';
+            const dateToEl = document.getElementById('dashDateTo');
+            const dateTo = dateToEl && dateToEl.value ? encodeURIComponent(dateToEl.value) : '';
+            const headers = token ? { 'Authorization': 'Bearer ' + token } : {};
+
+            try {
+                // Stats
+                const statsRes = await fetch('/api/stats', { headers });
+                if (statsRes.ok) {
+                    const stats = await statsRes.json();
+                    document.getElementById('statFiles').innerText = stats.total_files;
+                    document.getElementById('statUrls').innerText = stats.total_urls;
+                    document.getElementById('statBytes').innerText = (stats.total_bytes / (1024*1024)).toFixed(1) + ' MB';
+                    document.getElementById('statViews').innerText = stats.total_views;
+                }
+
+                // Items
+                let itemsUrl = '/api/items?search=' + search + '&type=' + type;
+                if (userVal) itemsUrl += '&user_id=' + userVal;
+                if (dateFrom) itemsUrl += '&date_from=' + dateFrom;
+                if (dateTo) itemsUrl += '&date_to=' + dateTo;
+
+                const res = await fetch(itemsUrl, { headers });
+
+                const btnBulkDelete = document.getElementById('btnBulkDelete');
+                const bulkDeleteCount = document.getElementById('bulkDeleteCount');
+
+                if (!res.ok) {
+                    if (btnBulkDelete) btnBulkDelete.style.display = 'none';
+                    tbody.innerHTML = '<tr><td colspan="' + colCount + '" style="text-align:center; color:var(--electric-pink);">Acesso não autorizado ao cofre.</td></tr>';
+                    return;
+                }
+
+                const data = await res.json();
+                if (btnBulkDelete && bulkDeleteCount) {
+                    if (isAdmin && data.total > 0) {
+                        btnBulkDelete.style.display = 'inline-block';
+                        bulkDeleteCount.innerText = data.total;
+                    } else {
+                        btnBulkDelete.style.display = 'none';
+                    }
+                }
+
+                if (!data.items || data.items.length === 0) {
+                    tbody.innerHTML = '<tr><td colspan="' + colCount + '" style="text-align:center; color:var(--text-muted);">' + escapeHtml(t('dash_empty')) + '</td></tr>';
+                    return;
+                }
+
+                let html = '';
+                window.dashItemsCache = {};
+                data.items.forEach(item => {
+                    window.dashItemsCache[item.slug] = item;
+                    const sizeStr = item.type === 'url' ? '-' : (item.size / 1024).toFixed(1) + ' KB';
+                    let typeBadge = '';
+                    if (item.type === 'file') {
+                        typeBadge = '<span class="badge badge-file">' + escapeHtml(t('tab_file')) + '</span>';
+                    } else if (item.type === 'doc') {
+                        typeBadge = '<span class="badge badge-doc">📖 ' + escapeHtml(t('tab_doc')) + '</span>';
+                    } else if (item.type === 'gist') {
+                        typeBadge = '<span class="badge badge-gist">📦 ' + escapeHtml(t('tab_gist')) + '</span>';
+                    } else if (item.type === 'git') {
+                        typeBadge = '<span class="badge badge-git">🌱 ' + escapeHtml(t('tab_git')) + '</span>';
+                    } else {
+                        typeBadge = '<span class="badge badge-url">URL</span>';
+                    }
+                    const oneshotBadge = item.is_oneshot ? '<span class="badge badge-oneshot">🔥 Oneshot</span> ' : '';
+                    const maxDlBadge = item.max_downloads ? '<span class="badge" style="background:var(--tape-black); border:1px solid var(--acid-yellow); color:var(--acid-yellow); margin-right:4px;">📥 ' + item.views + '/' + item.max_downloads + '</span> ' : '';
+                    const expStr = item.expires_at ? new Date(item.expires_at * 1000).toLocaleString() : escapeHtml(t('exp_none'));
+
+                    const openBtn = (item.type === 'file')
+                        ? '<button class="btn-action-icon" onclick="previewItem(\'' + escapeHtml(item.url) + '\', \'' + escapeHtml(item.mime_type) + '\')">' + escapeHtml(t('act_view')) + '</button> '
+                        : '<a class="btn-action-icon" href="' + escapeHtml(item.url) + '" target="_blank">' + escapeHtml(t('act_open')) + '</a> ';
+
+                    const authorCol = isAdmin
+                        ? '<td><small style="color:var(--text-muted);">' + escapeHtml(item.author || t('author_anon')) + '</small></td>'
+                        : '';
+
+                    html += '<tr>' +
+                        '<td><strong style="color:var(--acid-yellow); font-family:var(--font-mono);">' + escapeHtml(item.slug) + '</strong><br><small style="color:var(--text-muted);">' + escapeHtml(item.original_name || '') + '</small></td>' +
+                        authorCol +
+                        '<td>' + typeBadge + '</td>' +
+                        '<td>' + sizeStr + '</td>' +
+                        '<td>' + oneshotBadge + maxDlBadge + '<small style="color:var(--text-muted);">' + expStr + '</small></td>' +
+                        '<td>' + item.views + '</td>' +
+                        '<td>' +
+                            '<button class="btn-action-icon" onclick="copyText(\'' + escapeHtml(item.url) + '\')">' + escapeHtml(t('act_copy')) + '</button> ' +
+                            openBtn +
+                            '<button class="btn-action-icon" onclick="openEditItemModal(\'' + escapeHtml(item.slug) + '\')">⚙️ ' + escapeHtml(t('act_edit_params')) + '</button> ' +
+                            '<button class="btn-action-icon btn-delete" onclick="deleteItem(\'' + escapeHtml(item.slug) + '\')">' + escapeHtml(t('act_delete')) + '</button>' +
+                        '</td>' +
+                    '</tr>';
+                });
+                tbody.innerHTML = html;
+            } catch (err) {
+                tbody.innerHTML = '<tr><td colspan="' + colCount + '" style="text-align:center; color:var(--electric-pink);">Erro ao carregar dados: ' + escapeHtml(err.message) + '</td></tr>';
+            }
+        }
+
+        async function loadUsers() {
+            const tbody = document.getElementById('usersTableBody');
+            const token = localStorage.getItem('fuxico_token') || tokenInput.value.trim();
+            if (!token) return;
+
+            try {
+                const res = await fetch('/api/users', { headers: { 'Authorization': 'Bearer ' + token } });
+                if (!res.ok) {
+                    tbody.innerHTML = '<tr><td colspan="5" style="text-align:center; color:var(--electric-pink);">Erro ao carregar fuxiqueiras.</td></tr>';
+                    return;
+                }
+                const data = await res.json();
+                if (!data.users || data.users.length === 0) {
+                    tbody.innerHTML = '<tr><td colspan="5" style="text-align:center; color:var(--text-muted);">' + escapeHtml(t('users_empty')) + '</td></tr>';
+                    return;
+                }
+                let html = '';
+                data.users.forEach(u => {
+                    const roleLabel = u.role === 'admin' ? t('role_admin') : t('role_member');
+                    const roleBadge = '<span class="badge" style="background:' + (u.role === 'admin' ? 'var(--electric-pink); color:#fff;' : 'var(--acid-yellow); color:#000;') + '">' + escapeHtml(roleLabel) + '</span>';
+                    const createdStr = u.created_at ? new Date(u.created_at * 1000).toLocaleString() : '-';
+                    const maskedToken = u.token ? (u.token.substring(0, 8) + '••••••••') : '-';
+
+                    html += '<tr>' +
+                        '<td><strong style="color:var(--acid-yellow); font-family:var(--font-mono);">' + escapeHtml(u.username) + '</strong></td>' +
+                        '<td>' + roleBadge + '</td>' +
+                        '<td><code>' + escapeHtml(maskedToken) + '</code> <button class="btn-action-icon" style="padding:2px 6px; font-size:0.7rem;" onclick="copyText(\'' + escapeHtml(u.token) + '\')">' + escapeHtml(t('act_copy')) + '</button></td>' +
+                        '<td><small style="color:var(--text-muted);">' + escapeHtml(createdStr) + '</small></td>' +
+                        '<td>' +
+                            '<button class="btn-action-icon" onclick="regenUserToken(\'' + escapeHtml(u.id) + '\')">' + escapeHtml(t('act_regen_token')) + '</button> ' +
+                            '<button class="btn-action-icon btn-delete" onclick="deleteUser(\'' + escapeHtml(u.id) + '\')">' + escapeHtml(t('act_delete')) + '</button>' +
+                        '</td>' +
+                    '</tr>';
+                });
+                tbody.innerHTML = html;
+            } catch (err) {
+                tbody.innerHTML = '<tr><td colspan="5" style="text-align:center; color:var(--electric-pink);">Erro: ' + escapeHtml(err.message) + '</td></tr>';
+            }
+        }
+
+        async function regenUserToken(userId) {
+            const promptMsg = t('regen_prompt') || 'Digite a nova ficha/senha (ou deixe em branco para sortear aleatória):';
+            const input = prompt(promptMsg, '');
+            if (input === null) return;
+            const customToken = input.trim();
+
+            const token = localStorage.getItem('fuxico_token') || tokenInput.value.trim();
+            try {
+                const res = await fetch('/api/users/' + userId + '/token', {
+                    method: 'POST',
+                    headers: {
+                        'Authorization': 'Bearer ' + token,
+                        'Content-Type': 'application/json'
+                    },
+                    body: JSON.stringify({ token: customToken })
+                });
+                const data = await res.json();
+                if (res.ok) {
+                    alert(data.message + '\n\nFicha: ' + data.token);
+                    loadUsers();
+                } else {
+                    alert('Erro: ' + (data.message || 'Falha ao atualizar ficha.'));
+                }
+            } catch (err) {
+                alert('Erro: ' + err.message);
+            }
+        }
+
+        async function deleteUser(userId) {
+            if (!confirm(t('delete_user_confirm'))) return;
+            const token = localStorage.getItem('fuxico_token') || tokenInput.value.trim();
+            try {
+                const res = await fetch('/api/users/' + userId, {
+                    method: 'DELETE',
+                    headers: { 'Authorization': 'Bearer ' + token }
+                });
+                const data = await res.json();
+                if (res.ok) {
+                    loadUsers();
+                } else {
+                    alert('Erro: ' + (data.message || 'Falha ao remover fuxiqueira.'));
+                }
+            } catch (err) {
+                alert('Erro: ' + err.message);
+            }
+        }
+
+        function openNewUserModal() {
+            document.getElementById('newUsernameInput').value = '';
+            document.getElementById('newUserTokenInput').value = '';
+            document.getElementById('newUserRoleSelect').value = 'member';
+            document.getElementById('newUserError').style.display = 'none';
+            document.getElementById('newUserSuccess').style.display = 'none';
+            document.getElementById('createdTokenDisplay').value = '';
+            document.getElementById('newUserModal').classList.add('open');
+        }
+
+        function closeNewUserModal() {
+            document.getElementById('newUserModal').classList.remove('open');
+            loadUsers();
+        }
+
+        async function submitNewUser() {
+            const username = document.getElementById('newUsernameInput').value.trim();
+            const role = document.getElementById('newUserRoleSelect').value;
+            const customToken = document.getElementById('newUserTokenInput').value.trim();
+            const errEl = document.getElementById('newUserError');
+            const succEl = document.getElementById('newUserSuccess');
+            const tokenDisplay = document.getElementById('createdTokenDisplay');
+
+            errEl.style.display = 'none';
+            succEl.style.display = 'none';
+
+            if (!username) {
+                errEl.innerText = 'Apelido da fuxiqueira é obrigatório.';
+                errEl.style.display = 'block';
+                return;
+            }
+
+            const payload = { username, role };
+            if (customToken) {
+                payload.token = customToken;
+            }
+
+            const token = localStorage.getItem('fuxico_token') || tokenInput.value.trim();
+            try {
+                const res = await fetch('/api/users', {
+                    method: 'POST',
+                    headers: {
+                        'Authorization': 'Bearer ' + token,
+                        'Content-Type': 'application/json'
+                    },
+                    body: JSON.stringify(payload)
+                });
+                const data = await res.json();
+                if (res.ok) {
+                    tokenDisplay.value = data.user.token;
+                    succEl.style.display = 'block';
+                } else {
+                    errEl.innerText = data.message || 'Falha ao cadastrar fuxiqueira.';
+                    errEl.style.display = 'block';
+                }
+            } catch (err) {
+                errEl.innerText = 'Erro: ' + err.message;
+                errEl.style.display = 'block';
+            }
+        }
+
+        function copyCreatedToken() {
+            const token = document.getElementById('createdTokenDisplay').value;
+            if (token) copyText(token);
+        }
+
+        async function deleteItem(slug) {
+            if (!confirm(t('delete_confirm'))) return;
+            const token = localStorage.getItem('fuxico_token') || tokenInput.value.trim();
+            try {
+                const res = await fetch('/api/items/' + slug, {
+                    method: 'DELETE',
+                    headers: { 'Authorization': 'Bearer ' + token }
+                });
+                if (res.ok) {
+                    loadDashboard();
+                } else {
+                    alert('Falha ao apagar item.');
+                }
+            } catch (err) {
+                alert('Erro: ' + err.message);
+            }
+        }
+
+        async function confirmBulkDelete() {
+            if (!currentUser || currentUser.role !== 'admin') return;
+
+            const token = localStorage.getItem('fuxico_token') || tokenInput.value.trim();
+            if (!token) return;
+
+            const bulkDeleteCount = document.getElementById('bulkDeleteCount');
+            const count = bulkDeleteCount ? bulkDeleteCount.innerText : '0';
+
+            const confirmMsg = t('dash_bulk_confirm').replace('{count}', count);
+            if (!confirm(confirmMsg)) return;
+
+            const search = document.getElementById('dashSearch').value.trim();
+            const type = document.getElementById('dashType').value;
+            const userEl = document.getElementById('dashUser');
+            const userId = userEl ? userEl.value : '';
+            const dateFromEl = document.getElementById('dashDateFrom');
+            const dateFrom = dateFromEl ? dateFromEl.value : '';
+            const dateToEl = document.getElementById('dashDateTo');
+            const dateTo = dateToEl ? dateToEl.value : '';
+
+            try {
+                const res = await fetch('/api/items/bulk-delete', {
+                    method: 'POST',
+                    headers: {
+                        'Authorization': 'Bearer ' + token,
+                        'Content-Type': 'application/json'
+                    },
+                    body: JSON.stringify({
+                        search: search || null,
+                        type: type || null,
+                        user_id: userId || null,
+                        date_from: dateFrom || null,
+                        date_to: dateTo || null
+                    })
+                });
+
+                const data = await res.json();
+                if (res.ok && data.success) {
+                    alert(t('dash_bulk_success').replace('{count}', data.count));
+                    loadDashboard();
+                } else {
+                    alert(data.message || data.error || 'Falha ao realizar exclusão em massa.');
+                }
+            } catch (err) {
+                alert('Erro: ' + err.message);
+            }
+        }
+
+        function previewItem(url, mime) {
+            const modal = document.getElementById('previewModal');
+            const body = document.getElementById('modalBody');
+            body.innerHTML = '';
+
+            if (mime.startsWith('image/')) {
+                body.innerHTML = '<img src="' + url + '" style="max-width:100%; max-height:75vh; border:2px solid var(--acid-yellow);">';
+            } else if (mime.startsWith('video/')) {
+                body.innerHTML = '<video src="' + url + '" controls autoplay style="max-width:100%; max-height:75vh; border:2px solid var(--acid-yellow);"></video>';
+            } else if (mime.startsWith('audio/')) {
+                body.innerHTML = '<audio src="' + url + '" controls autoplay style="width:100%; margin-top:20px;"></audio>';
+            } else {
+                window.open(url, '_blank');
+                return;
+            }
+            modal.classList.add('open');
+        }
+
+        function closeModal() {
+            document.getElementById('previewModal').classList.remove('open');
+            document.getElementById('modalBody').innerHTML = '';
+        }
+
+        function openEditItemModal(slug) {
+            const item = (window.dashItemsCache && window.dashItemsCache[slug]) || null;
+            if (!item) return;
+
+            document.getElementById('editItemSlug').value = item.slug;
+            document.getElementById('editItemNameInput').value = item.original_name || '';
+            document.getElementById('editItemExpiresSelect').value = 'keep';
+            document.getElementById('editItemMaxDownloadsInput').value = item.max_downloads || '';
+            document.getElementById('editItemOneshotCheckbox').checked = !!item.is_oneshot;
+            document.getElementById('editItemHashDisplay').value = item.hash || '';
+
+            const targetUrlGroup = document.getElementById('editItemTargetUrlGroup');
+            const targetUrlInput = document.getElementById('editItemTargetUrlInput');
+            if (item.type === 'url') {
+                targetUrlGroup.style.display = 'block';
+                targetUrlInput.value = item.target_url || '';
+            } else {
+                targetUrlGroup.style.display = 'none';
+                targetUrlInput.value = '';
+            }
+
+            const hashGroup = document.getElementById('editItemHashGroup');
+            if (item.type === 'file' || item.type === 'doc') {
+                hashGroup.style.display = 'block';
+            } else {
+                hashGroup.style.display = 'none';
+            }
+
+            const typeGroup = document.getElementById('editItemTypeGroup');
+            const typeSelect = document.getElementById('editItemTypeSelect');
+            const themeGroup = document.getElementById('editItemThemeGroup');
+            const themeSelect = document.getElementById('editItemThemeSelect');
+            const rebakeGroup = document.getElementById('editItemRebakeGroup');
+            const rebakeCheck = document.getElementById('editItemRebakeCheckbox');
+            rebakeCheck.checked = false;
+
+            let itemTheme = 'keep';
+            if (item.data) {
+                try {
+                    const parsed = typeof item.data === 'string' ? JSON.parse(item.data) : item.data;
+                    if (parsed && parsed.theme) itemTheme = parsed.theme;
+                } catch(e) {}
+            }
+            themeSelect.value = itemTheme;
+
+            if (item.type === 'file' || item.type === 'doc') {
+                typeGroup.style.display = 'block';
+                typeSelect.value = item.type;
+                themeGroup.style.display = (item.type === 'doc' || (item.original_name && item.original_name.endsWith('.md'))) ? 'block' : 'none';
+                rebakeGroup.style.display = (item.type === 'doc' || (item.original_name && item.original_name.endsWith('.md'))) ? 'block' : 'none';
+            } else {
+                typeGroup.style.display = 'none';
+                typeSelect.value = 'keep';
+                themeGroup.style.display = 'none';
+                rebakeGroup.style.display = 'none';
+            }
+
+            document.getElementById('editItemError').style.display = 'none';
+            document.getElementById('editItemSuccess').style.display = 'none';
+            document.getElementById('editItemModal').classList.add('open');
+        }
+
+        function toggleModalThemeGroup() {
+            const type = document.getElementById('editItemTypeSelect').value;
+            const themeGroup = document.getElementById('editItemThemeGroup');
+            const rebakeGroup = document.getElementById('editItemRebakeGroup');
+            if (themeGroup && rebakeGroup) {
+                const isDoc = type === 'doc';
+                themeGroup.style.display = isDoc ? 'block' : 'none';
+                rebakeGroup.style.display = isDoc ? 'block' : 'none';
+            }
+        }
+
+        function closeEditItemModal() {
+            document.getElementById('editItemModal').classList.remove('open');
+        }
+
+        async function recalcItemHash() {
+            const slug = document.getElementById('editItemSlug').value;
+            const token = localStorage.getItem('fuxico_token') || tokenInput.value.trim();
+            const errEl = document.getElementById('editItemError');
+            const succEl = document.getElementById('editItemSuccess');
+            errEl.style.display = 'none';
+            succEl.style.display = 'none';
+
+            try {
+                const res = await fetch('/api/items/' + encodeURIComponent(slug), {
+                    method: 'PATCH',
+                    headers: {
+                        'Authorization': 'Bearer ' + token,
+                        'Content-Type': 'application/json'
+                    },
+                    body: JSON.stringify({ recalculate_hash: true })
+                });
+                const data = await res.json();
+                if (res.ok && data.item) {
+                    document.getElementById('editItemHashDisplay').value = data.item.hash || '';
+                    if (window.dashItemsCache) window.dashItemsCache[slug] = data.item;
+                    succEl.innerText = 'Hash recalculado com sucesso!';
+                    succEl.style.display = 'block';
+                } else {
+                    errEl.innerText = data.message || 'Erro ao recalcular hash.';
+                    errEl.style.display = 'block';
+                }
+            } catch (err) {
+                errEl.innerText = 'Erro: ' + err.message;
+                errEl.style.display = 'block';
+            }
+        }
+
+        async function submitEditItem() {
+            const slug = document.getElementById('editItemSlug').value;
+            const token = localStorage.getItem('fuxico_token') || tokenInput.value.trim();
+            const errEl = document.getElementById('editItemError');
+            const succEl = document.getElementById('editItemSuccess');
+            errEl.style.display = 'none';
+            succEl.style.display = 'none';
+
+            const payload = {
+                original_name: document.getElementById('editItemNameInput').value.trim(),
+                is_oneshot: document.getElementById('editItemOneshotCheckbox').checked
+            };
+
+            const expChoice = document.getElementById('editItemExpiresSelect').value;
+            if (expChoice !== 'keep') {
+                payload.expires = expChoice;
+            }
+
+            const maxDl = document.getElementById('editItemMaxDownloadsInput').value.trim();
+            payload.max_downloads = maxDl ? parseInt(maxDl, 10) : null;
+
+            const typeChoice = document.getElementById('editItemTypeSelect').value;
+            if (typeChoice !== 'keep') {
+                payload.type = typeChoice;
+            }
+
+            const themeChoice = document.getElementById('editItemThemeSelect').value;
+            if (themeChoice && themeChoice !== 'keep') {
+                payload.theme = themeChoice;
+            }
+
+            if (document.getElementById('editItemRebakeCheckbox').checked) {
+                payload.rebake = true;
+            }
+
+            const targetUrlGroup = document.getElementById('editItemTargetUrlGroup');
+            if (targetUrlGroup.style.display !== 'none') {
+                payload.target_url = document.getElementById('editItemTargetUrlInput').value.trim();
+            }
+
+            try {
+                const res = await fetch('/api/items/' + encodeURIComponent(slug), {
+                    method: 'PATCH',
+                    headers: {
+                        'Authorization': 'Bearer ' + token,
+                        'Content-Type': 'application/json'
+                    },
+                    body: JSON.stringify(payload)
+                });
+                const data = await res.json();
+                if (res.ok) {
+                    succEl.innerText = t('params_saved_success') || 'Parâmetros atualizados com sucesso!';
+                    succEl.style.display = 'block';
+                    loadDashboard();
+                    setTimeout(() => { closeEditItemModal(); }, 700);
+                } else {
+                    errEl.innerText = data.message || 'Erro ao atualizar parâmetros.';
+                    errEl.style.display = 'block';
+                }
+            } catch (err) {
+                errEl.innerText = 'Erro: ' + err.message;
+                errEl.style.display = 'block';
+            }
+        }
+
+        function copyText(str) {
+            navigator.clipboard.writeText(str).then(() => alert(t('copy_success')));
+        }
+
+        function debounce(func, wait) {
+            let timeout;
+            return function(...args) {
+                clearTimeout(timeout);
+                timeout = setTimeout(() => func.apply(this, args), wait);
+            };
+        }
+
+        function escapeHtml(str) {
+            if (!str) return '';
+            return str.replace(/[&<>'"]/g, tag => ({
+                '&': '&amp;',
+                '<': '&lt;',
+                '>': '&gt;',
+                "'": '&#39;',
+                '"': '&quot;'
+            }[tag] || tag));
+        }
+
+        init();
+    </script>
+</body>
+</html>
