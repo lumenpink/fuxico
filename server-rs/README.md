@@ -140,8 +140,13 @@ Configuração pelas mesmas variáveis do PHP (`FUXICO_PUBLIC_MODE`,
 Testes:
 
 ```sh
-cargo test            # unitários + paridade (fatias 1, 2 e 3)
+cargo test            # unitários + paridade (fatias 1, 2, 3 e o ponto de planilhas)
 cargo test --test parity_test   # paridade da fatia 1 contra o PHP real (pede php no PATH)
 cargo test --test parity_uploads_test   # paridade da fatia 2 (uploads/downloads)
 cargo test --test parity_api_test   # paridade da fatia 3 (painel, APIs e share do Mocambo)
+cargo test --test parity_planilha_test   # ponto tipado do render (#80): biblioteca × binário de referência (JOAJU_PLANILHAS_BIN aponta outro binário)
 ```
+
+A primeira compilação baixa a `joaju-planilhas` (e o IronCalc dela)
+do registro da Gambi declarado em `.cargo/config.toml` — é a única
+dependência fora do crates.io.
