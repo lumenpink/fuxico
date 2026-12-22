@@ -3,6 +3,7 @@ vendor/
 .antigravity
 cli/target/
 server-rs/target/
+server-rs/mutants.out/
 .phpunit.result.cache
 coverage/
 public_reports/
