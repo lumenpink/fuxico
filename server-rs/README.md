@@ -7,11 +7,10 @@ o PHP real, não por promessa.
 
 Estado: fatias 1 (#76), 2 (#77), 3 (#78) e 4 (#80) cobertas. A
 fatia 5 (#79) está **em andamento**: a página de planilha
-compartilhada e o renderer Markdown já pousaram em PRs separados;
-esta sub-fatia entrega os fluxos de documento/zine (upload com
-marca `doc`, GET de doc com rebake, rebake no PATCH e PDF via
-Joaju) e só o gist segue o contrato abaixo respondendo 501 até o
-porte dele pousar. Da fatia 1: raiz (banner de
+compartilhada, o renderer Markdown e os fluxos de documento/zine
+(upload com marca `doc`, GET de doc com rebake, rebake no PATCH
+e PDF via Joaju) já pousaram em PRs separados; só o gist segue o
+contrato abaixo respondendo 501 até o porte dele pousar. Da fatia 1: raiz (banner de
 texto e Web UI em pt/en, com modo público e tamanho máximo da
 configuração), 401 do `/list`, 404 de item e de card OG, 405 na raiz.
 
@@ -142,7 +141,7 @@ contrato é, sobre o mesmo banco e a mesma pasta de arquivos:
   (`Storage::getGistZip`, nome de download do `original_name`
   sanitizado) e `/<slug>/embed.js` (`GistRenderer::renderEmbedJs`;
   para `file`, o mesmo widget com o arquivo único).
-- Documentos Markdown (tipo `doc`): upload `POST /` com marca de
+- Documentos Markdown (tipo `doc`) (**entregue**): upload `POST /` com marca de
   documento (`doc` presente no POST ou na query, `render` em
   {true,1,md,markdown,doc}, `type=doc` ou cabeçalho `Fuxico-Doc`
   verdadeiro no `filter_var` do PHP) e arquivo Markdown (extensão
@@ -195,7 +194,17 @@ contrato é, sobre o mesmo banco e a mesma pasta de arquivos:
   `Cache-Control: public, max-age=86400`. Falha na compilação:
   `/<slug>/pdf` responde o 502 `Erro ao compilar PDF via
   Joaju.`; `/<slug>.pdf` **cai para o GET normal do doc** (o PHP
-  só serve o PDF dali se a compilação tiver sucesso).
+  só serve o PDF dali se a compilação tiver sucesso). Dois
+  registros da prova desta sub-fatia: (1) a suíte roda o PHP com
+  `display_errors=0`, como em produção — com ele ligado, o GET
+  de um doc oneshot devolve 200 com os warnings do
+  `file_get_contents` vazados pro corpo (a queima apaga a fonte
+  antes do rebake), artefato do servidor de desenvolvimento,
+  não contrato; (2) o `montar_zip` (compartilhado com o ZIP de
+  pasta da fatia 3) gravava o registro central do ZIP com um
+  campo zero a mais (48 em vez de 46 bytes por registro) e
+  leitores estritos recusavam o arquivo — corrigido aqui, sem
+  mudar entradas nem conteúdos.
 - Página de planilha compartilhada (**entregue**): `GET /<slug>`
   de `file` planilha (`SpreadsheetRenderer::isSpreadsheet`: mime
   XLSX ou extensão `.xlsx`) com Accept `text/html` de navegador
