@@ -41,6 +41,9 @@ pub struct NovoItem {
     pub is_oneshot: bool,
     pub expires_at: Option<i64>,
     pub user_id: Option<String>,
+    /// A coluna `data` (JSON) — o `{"theme":...}` dos docs (#79);
+    /// `None` grava NULL, como o `createItem` do PHP sem `$itemData`.
+    pub data: Option<String>,
 }
 
 pub struct Usuario {
@@ -263,7 +266,7 @@ impl Db {
              mime_type, size, x_token, is_oneshot, max_downloads, hash, expires_at, \
              created_at, views, user_id, source, mocambo_meta, data) VALUES \
              (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, NULL, NULL, ?11, ?12, 0, ?13, \
-             'native', NULL, NULL)",
+             'native', NULL, ?14)",
             params![
                 id,
                 n.slug,
@@ -277,7 +280,8 @@ impl Db {
                 n.is_oneshot as i64,
                 n.expires_at,
                 created_at,
-                n.user_id
+                n.user_id,
+                n.data
             ],
         )
         .is_ok()
