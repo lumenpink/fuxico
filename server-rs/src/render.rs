@@ -297,6 +297,38 @@ mod tests {
     }
 
     #[test]
+    fn escapar_html_cobre_todos_os_bracos_do_match() {
+        // Reforço da ph7 do #79: cada braço do match é o
+        // `htmlspecialchars(..., ENT_QUOTES)` do PHP — apagar um
+        // braço muda a saída e este teste tem que pegar.
+        assert_eq!(escapar_html("a&b"), "a&amp;b");
+        assert_eq!(escapar_html("a<b>c"), "a&lt;b&gt;c");
+        assert_eq!(escapar_html("a\"b"), "a&quot;b");
+        assert_eq!(escapar_html("a'b"), "a&#039;b");
+        assert_eq!(escapar_html("&<>\"'"), "&amp;&lt;&gt;&quot;&#039;");
+        assert_eq!(escapar_html("texto puro"), "texto puro");
+    }
+
+    #[test]
+    fn numero_formatado_agrupa_em_todos_os_comprimentos() {
+        // Reforço da ph7 do #79: a condição de agrupamento
+        // `i > 0 && (len - i) % 3 == 0` só é distinguível das
+        // mutações dela com comprimentos variados — em especial
+        // comprimentos múltiplos de 3 (3 e 6 dígitos), onde a
+        // vírgula NÃO pode sair na posição 0.
+        assert_eq!(numero_formatado(0.0), "0.00");
+        assert_eq!(numero_formatado(12.3), "12.30");
+        assert_eq!(numero_formatado(123.4), "123.40");
+        assert_eq!(numero_formatado(1234.5), "1,234.50");
+        assert_eq!(numero_formatado(12345.0), "12,345.00");
+        assert_eq!(numero_formatado(123456.0), "123,456.00");
+        assert_eq!(numero_formatado(1234567.89), "1,234,567.89");
+        assert_eq!(numero_formatado(12345678.0), "12,345,678.00");
+        assert_eq!(numero_formatado(-1234.5), "-1,234.50");
+        assert_eq!(numero_formatado(-123456.0), "-123,456.00");
+    }
+
+    #[test]
     fn pagina_planilha_substitui_e_escapa() {
         let pagina = pagina_planilha("abc", Some("a<b>.xlsx"), 2048, "<div>FRAG</div>");
         assert!(pagina.starts_with("<!DOCTYPE html>"));

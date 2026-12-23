@@ -405,4 +405,160 @@ mod tests {
         );
         assert_eq!(json_livre("a/b\"c"), "\"a/b\\\"c\"");
     }
+
+    #[test]
+    fn json_escapa_controles_abaixo_de_0x20_e_nao_o_espaco() {
+        // Reforço da ph7 do #79: a guarda `(c as u32) < 0x20` dos
+        // dois encoders — controle sem braço próprio vira `\u00XX`
+        // e o espaço (0x20, a fronteira) passa cru.
+        assert_eq!(json_livre("a\u{01}b"), "\"a\\u0001b\"");
+        assert_eq!(json_livre("a\u{1f}b"), "\"a\\u001fb\"");
+        assert_eq!(json_livre("a b"), "\"a b\"");
+        assert_eq!(json_hex("a\u{01}b"), "\"a\\u0001b\"");
+        assert_eq!(json_hex("a\u{1f}b"), "\"a\\u001fb\"");
+        assert_eq!(json_hex("a b"), "\"a b\"");
+    }
+
+    #[test]
+    fn id_de_arquivo_preserva_underscore_e_hifen() {
+        // Reforço da ph7 do #79: `_` e `-` são da classe aceita do
+        // `preg_replace` do PHP, não viram separador.
+        assert_eq!(id_arquivo("a_b-c d"), "a_b-c-d");
+        assert_eq!(id_arquivo("_-x"), "_-x");
+    }
+
+    #[test]
+    fn icones_por_extensao() {
+        // Reforço da ph7 do #79: um assert por braço do `match`
+        // de ícones — apagar um braço muda o emoji e cai no 📄.
+        assert_eq!(icone("md"), "📝");
+        assert_eq!(icone("py"), "🐍");
+        assert_eq!(icone("rs"), "🦀");
+        assert_eq!(icone("js"), "📜");
+        assert_eq!(icone("ts"), "📜");
+        assert_eq!(icone("php"), "🐘");
+        assert_eq!(icone("html"), "🌐");
+        assert_eq!(icone("css"), "🎨");
+        assert_eq!(icone("json"), "⚙️");
+        assert_eq!(icone("sh"), "💻");
+        assert_eq!(icone("go"), "🐹");
+        assert_eq!(icone("c"), "⚡");
+        assert_eq!(icone("sql"), "🗄️");
+        assert_eq!(icone("rb"), "💎");
+        assert_eq!(icone("java"), "☕");
+        assert_eq!(icone("lua"), "🌙");
+        assert_eq!(icone("xyz"), "📄");
+    }
+
+    #[test]
+    fn agora_epoch_e_o_instante_atual() {
+        // Reforço da ph7 do #79: o retorno é o epoch de agora,
+        // não uma constante.
+        let antes = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as i64;
+        let valor = agora_epoch();
+        let depois = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as i64;
+        assert!(
+            antes <= valor && valor <= depois,
+            "{valor} fora de [{antes}, {depois}]"
+        );
+    }
+
+    #[test]
+    fn raw_da_pagina_so_com_base_e_slug() {
+        // Reforço da ph7 do #79: a URL raw exige base E slug;
+        // faltando um dos dois, o href é `#`.
+        let arquivos: Vec<(String, Vec<u8>)> = vec![("nota.txt".into(), b"oi".to_vec())];
+        let so_slug = OpcoesGist {
+            slug: Some("abc".into()),
+            criado_em: Some(0),
+            ..Default::default()
+        };
+        let pagina = renderizar_pagina(&arquivos, &so_slug);
+        assert!(pagina.contains("href=\"#\""), "sem base, raw devia ser #");
+        let so_base = OpcoesGist {
+            base_url: Some("https://exemplo".into()),
+            criado_em: Some(0),
+            ..Default::default()
+        };
+        let pagina = renderizar_pagina(&arquivos, &so_base);
+        assert!(pagina.contains("href=\"#\""), "sem slug, raw devia ser #");
+        let completa = OpcoesGist {
+            slug: Some("abc".into()),
+            base_url: Some("https://exemplo".into()),
+            criado_em: Some(0),
+            ..Default::default()
+        };
+        let pagina = renderizar_pagina(&arquivos, &completa);
+        assert!(pagina.contains("href=\"https://exemplo/abc/raw/nota.txt\""));
+    }
+
+    #[test]
+    fn url_do_embed_so_com_base_e_slug() {
+        // Reforço da ph7 do #79: a URL do gist no embed exige
+        // base E slug; faltando um dos dois, sai vazia.
+        let arquivos: Vec<(String, Vec<u8>)> = vec![("nota.txt".into(), b"oi".to_vec())];
+        let so_base = OpcoesEmbed {
+            base_url: Some("https://exemplo".into()),
+            ..Default::default()
+        };
+        let js = renderizar_embed_js(&arquivos, &so_base);
+        assert!(
+            !js.contains("https://exemplo"),
+            "sem slug, URL devia ser vazia: {js}"
+        );
+        let so_slug = OpcoesEmbed {
+            slug: Some("abc".into()),
+            ..Default::default()
+        };
+        let js = renderizar_embed_js(&arquivos, &so_slug);
+        assert!(
+            !js.contains("\"/abc\""),
+            "sem base, URL devia ser vazia: {js}"
+        );
+        let completa = OpcoesEmbed {
+            slug: Some("abc".into()),
+            base_url: Some("https://exemplo".into()),
+            ..Default::default()
+        };
+        let js = renderizar_embed_js(&arquivos, &completa);
+        assert!(js.contains("\"https://exemplo/abc\""));
+    }
+
+    #[test]
+    fn ordenar_readme_primeiro_mesmo_quando_strcasecmp_discorda() {
+        // Reforço da ph7 do #79: sem o braço `(true, false)` do
+        // comparador, o par mínimo [alfa, README] sai com o alfa
+        // primeiro — a suíte antiga, com 4 arquivos, não pegava
+        // porque o caminho do sort não exercia esse par assim.
+        let pares: Vec<Vec<&str>> = vec![
+            vec!["alfa.txt", "README.md"],
+            vec!["README.md", "alfa.txt"],
+            vec!["alfa.txt", "beta.txt", "README.md", "zeta.txt"],
+            vec!["zeta.txt", "beta.txt", "alfa.txt", "README.md"],
+            vec![
+                "a1.txt",
+                "a2.txt",
+                "a3.txt",
+                "a4.txt",
+                "a5.txt",
+                "README.md",
+                "a6.txt",
+                "a7.txt",
+            ],
+        ];
+        for nomes in pares {
+            let arquivos: Vec<(String, Vec<u8>)> = nomes
+                .iter()
+                .map(|n| (n.to_string(), b"x".to_vec()))
+                .collect();
+            let ordenados = ordenar(&arquivos);
+            assert_eq!(ordenados[0].0, "README.md", "entrada {nomes:?}");
+        }
+    }
 }
