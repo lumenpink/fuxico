@@ -174,21 +174,35 @@ fn php_disponivel() -> bool {
 /// Sobe PHP e server-rs sobre o mesmo FUXICO_DATA_DIR e devolve
 /// (porta_php, porta_rs, guardas, dir de dados).
 fn sobe_par(dados: &std::path::Path) -> (u16, u16, Vec<Guarda>) {
+    sobe_par_joaju(dados, None)
+}
+
+/// Como `sobe_par`, mas apontando os dois servidores para o mesmo
+/// `FUXICO_JOAJU_URL` (o dublê local do Joaju, para os PDFs).
+fn sobe_par_joaju(
+    dados: &std::path::Path,
+    joaju_url: Option<&str>,
+) -> (u16, u16, Vec<Guarda>) {
     let raiz = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..");
     let server_php = raiz.join("server-php");
     let dados_str = dados.to_str().unwrap().to_string();
     let porta_php = porta_livre();
+    let mut cmd_php = Command::new("php");
+    cmd_php
+        .args([
+            "-S",
+            &format!("127.0.0.1:{porta_php}"),
+            "-t",
+            server_php.to_str().unwrap(),
+            server_php.join("index.php").to_str().unwrap(),
+        ])
+        .env("FUXICO_DATA_DIR", &dados_str)
+        .env("FUXICO_AUTH_TOKENS", FICHA);
+    if let Some(url) = joaju_url {
+        cmd_php.env("FUXICO_JOAJU_URL", url);
+    }
     let php = Guarda(
-        Command::new("php")
-            .args([
-                "-S",
-                &format!("127.0.0.1:{porta_php}"),
-                "-t",
-                server_php.to_str().unwrap(),
-                server_php.join("index.php").to_str().unwrap(),
-            ])
-            .env("FUXICO_DATA_DIR", &dados_str)
-            .env("FUXICO_AUTH_TOKENS", FICHA)
+        cmd_php
             // O PHP renderiza a planilha pelo binário externo (#67);
             // o server-rs, pela biblioteca interna (#80). Sem o
             // binário, o PHP degrada e a página não aparece.
@@ -209,11 +223,16 @@ fn sobe_par(dados: &std::path::Path) -> (u16, u16, Vec<Guarda>) {
     );
     espera_pronto(porta_php, "PHP");
     let porta_rs = porta_livre();
+    let mut cmd_rs = Command::new(env!("CARGO_BIN_EXE_fuxico-server-rs"));
+    cmd_rs
+        .env("FUXICO_RS_ADDR", format!("127.0.0.1:{porta_rs}"))
+        .env("FUXICO_DATA_DIR", &dados_str)
+        .env("FUXICO_AUTH_TOKENS", FICHA);
+    if let Some(url) = joaju_url {
+        cmd_rs.env("FUXICO_JOAJU_URL", url);
+    }
     let rs = Guarda(
-        Command::new(env!("CARGO_BIN_EXE_fuxico-server-rs"))
-            .env("FUXICO_RS_ADDR", format!("127.0.0.1:{porta_rs}"))
-            .env("FUXICO_DATA_DIR", &dados_str)
-            .env("FUXICO_AUTH_TOKENS", FICHA)
+        cmd_rs
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
@@ -387,4 +406,885 @@ fn sobe_upload(
     let mut headers = vec![AUTH, ("Content-Type", ct.as_str())];
     headers.extend_from_slice(extra);
     pedido(porta, "POST", "/", &headers, &corpo)
+}
+
+/// Multipart com vários arquivos (ex.: o `file` do doc e os
+/// `assets[]` dele), cada parte com o seu nome de campo.
+fn multipart_multi(
+    campos: &[(&str, &str)],
+    arquivos: &[(&str, &str, &[u8])],
+) -> (String, Vec<u8>) {
+    let b = "----fuxicoparidade79doc";
+    let mut out = Vec::new();
+    for (nome, valor) in campos {
+        out.extend_from_slice(
+            format!("--{b}\r\nContent-Disposition: form-data; name=\"{nome}\"\r\n\r\n{valor}\r\n")
+                .as_bytes(),
+        );
+    }
+    for (campo, nome_arq, bytes) in arquivos {
+        out.extend_from_slice(
+            format!("--{b}\r\nContent-Disposition: form-data; name=\"{campo}\"; filename=\"{nome_arq}\"\r\nContent-Type: application/octet-stream\r\n\r\n").as_bytes(),
+        );
+        out.extend_from_slice(bytes);
+        out.extend_from_slice(b"\r\n");
+    }
+    out.extend_from_slice(format!("--{b}--\r\n").as_bytes());
+    (format!("multipart/form-data; boundary={b}"), out)
+}
+
+fn sobe_upload_multi(
+    porta: u16,
+    campos: &[(&str, &str)],
+    arquivos: &[(&str, &str, &[u8])],
+    extra: &[(&str, &str)],
+) -> Resp {
+    let (ct, corpo) = multipart_multi(campos, arquivos);
+    let mut headers = vec![AUTH, ("Content-Type", ct.as_str())];
+    headers.extend_from_slice(extra);
+    pedido(porta, "POST", "/", &headers, &corpo)
+}
+
+fn le_arquivo(dados: &std::path::Path, nome: &str) -> Vec<u8> {
+    std::fs::read(dados.join("files").join(nome))
+        .unwrap_or_else(|e| panic!("lê files/{nome}: {e}"))
+}
+
+fn arquivo_existe(dados: &std::path::Path, nome: &str) -> bool {
+    dados.join("files").join(nome).exists()
+}
+
+/// Troca o slug e o carimbo `AAAA-MM-DD HH:MM:SS` da página assada
+/// por marcadores: dois itens criados em segundos vizinhos (um por
+/// servidor) assam páginas idênticas fora esses dois pontos.
+fn normaliza(b: &[u8], slug: &str) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < b.len() {
+        if i + 19 <= b.len() && eh_carimbo(&b[i..i + 19]) {
+            out.extend_from_slice(b"DATA");
+            i += 19;
+        } else if !slug.is_empty() && b[i..].starts_with(slug.as_bytes()) {
+            out.extend_from_slice(b"SLUG");
+            i += slug.len();
+        } else {
+            out.push(b[i]);
+            i += 1;
+        }
+    }
+    out
+}
+
+fn eh_carimbo(b: &[u8]) -> bool {
+    b.len() == 19
+        && b[4] == b'-'
+        && b[7] == b'-'
+        && b[10] == b' '
+        && b[13] == b':'
+        && b[16] == b':'
+        && b.iter()
+            .enumerate()
+            .all(|(i, c)| matches!(i, 4 | 7 | 10 | 13 | 16) || c.is_ascii_digit())
+}
+
+fn patch_json(porta: u16, slug: &str, json: &str) -> Resp {
+    pedido(
+        porta,
+        "PATCH",
+        &format!("/api/items/{slug}"),
+        &[AUTH, ("Content-Type", "application/json")],
+        json.as_bytes(),
+    )
+}
+
+const MD_PROVA: &[u8] = b"# Titulo da Prova\n\nTexto com **negrito** e um [link](https://example.com).\n\n> [!note] Aviso\n> Corpo do callout da prova.\n\n- um\n- dois\n";
+
+#[test]
+fn upload_e_get_de_doc_batem_com_o_php() {
+    if !php_disponivel() {
+        eprintln!("php ausente no PATH: teste de paridade ignorado");
+        return;
+    }
+    let dados = std::env::temp_dir().join(format!(
+        "fuxico-rs-paridade79-doc-{}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&dados).unwrap();
+    let (php, rs, _guardas) = sobe_par(&dados);
+
+    // Upload com marca doc pelo PHP (slug docphp) e pelo RS (docrs),
+    // mesmo nome original e mesmo Markdown.
+    let up_php = sobe_upload(
+        php,
+        &[("customName", "docphp.md"), ("doc", "1")],
+        Some(("file", "meu-texto.md", MD_PROVA)),
+        &[],
+    );
+    assert_eq!(up_php.status, 200, "upload PHP de doc: {}", up_php.texto());
+    assert_eq!(
+        up_php.texto(),
+        "http://paridade.local/docphp\n",
+        "URL do doc não tem extensão"
+    );
+    let up_rs = sobe_upload(
+        rs,
+        &[("customName", "docrs.md"), ("doc", "1")],
+        Some(("file", "meu-texto.md", MD_PROVA)),
+        &[],
+    );
+    assert_eq!(up_rs.status, 200, "upload RS de doc: {}", up_rs.texto());
+    assert_eq!(
+        up_rs.texto(),
+        "http://paridade.local/docrs\n",
+        "URL do doc não tem extensão"
+    );
+    assert!(
+        !up_rs.header("x-token").is_empty(),
+        "upload de doc devolve x-token"
+    );
+
+    // O item gravado é o mesmo nos dois leitores: tipo doc, mime
+    // text/markdown e data com o tema — a resposta da API sobre o
+    // item do outro é byte a byte a do PHP.
+    for slug in ["docphp", "docrs"] {
+        let via_php = pedido(php, "GET", &format!("/api/items?search={slug}"), &[AUTH], b"");
+        let via_rs = pedido(rs, "GET", &format!("/api/items?search={slug}"), &[AUTH], b"");
+        assert_eq!(via_rs.body, via_php.body, "api/items do {slug} byte a byte");
+        let t = via_php.texto();
+        assert!(t.contains("\"type\":\"doc\""), "{slug} é doc: {t}");
+        assert!(
+            t.contains("\"mime_type\":\"text/markdown\""),
+            "{slug} tem mime de markdown: {t}"
+        );
+        assert!(
+            t.contains("theme") && t.contains("zine"),
+            "{slug} guarda o tema zine: {t}"
+        );
+    }
+
+    // O HTML assado no upload: mesmo conteúdo nos dois (fora slug e
+    // carimbo), com o callout renderizado.
+    let assado_php = le_arquivo(&dados, "docphp.html");
+    let assado_rs = le_arquivo(&dados, "docrs.html");
+    assert_eq!(
+        normaliza(&assado_rs, "docrs"),
+        normaliza(&assado_php, "docphp"),
+        "HTML assado no upload bate"
+    );
+    assert!(
+        String::from_utf8_lossy(&assado_rs).contains("callout"),
+        "o assado tem o callout renderizado"
+    );
+
+    // GET com text/html: cada servidor serve o item do outro byte a
+    // byte (é o mesmo arquivo assado), com os cabeçalhos do PHP.
+    for (porta, slug, quem) in [
+        (php, "docphp", "PHP lê o próprio"),
+        (rs, "docphp", "RS lê o do PHP"),
+        (php, "docrs", "PHP lê o do RS"),
+        (rs, "docrs", "RS lê o próprio"),
+    ] {
+        let r = pedido(porta, "GET", &format!("/{slug}"), NAVEGADOR, b"");
+        assert_eq!(r.status, 200, "{quem}: status");
+        assert_eq!(
+            r.header("content-type"),
+            "text/html; charset=UTF-8",
+            "{quem}: content-type"
+        );
+        assert_eq!(
+            r.header("content-disposition"),
+            "inline; filename=\"meu-texto.html\"",
+            "{quem}: content-disposition"
+        );
+    }
+    let pagina_php = pedido(php, "GET", "/docphp", NAVEGADOR, b"");
+    let pagina_rs = pedido(rs, "GET", "/docphp", NAVEGADOR, b"");
+    assert_eq!(pagina_rs.body, pagina_php.body, "página de doc byte a byte");
+    assert_eq!(pagina_rs.body, assado_php, "a página é o arquivo assado");
+
+    // GET bruto (curl): o .md puro como text/plain, com o nome
+    // original — igual nos dois servidores e nos dois itens.
+    for (porta, slug) in [(php, "docphp"), (rs, "docphp"), (php, "docrs"), (rs, "docrs")] {
+        let r = pedido(porta, "GET", &format!("/{slug}"), &[CURL], b"");
+        assert_eq!(r.status, 200, "bruto {slug} em {porta}: status");
+        assert_eq!(r.body, MD_PROVA, "bruto {slug} em {porta}: corpo é o .md");
+        assert_eq!(
+            r.header("content-type"),
+            "text/plain; charset=UTF-8",
+            "bruto: content-type"
+        );
+        assert_eq!(
+            r.header("content-disposition"),
+            "inline; filename=\"meu-texto.md\"",
+            "bruto: content-disposition"
+        );
+    }
+    // ?raw com navegador também é bruto.
+    let bruto_q = pedido(rs, "GET", "/docphp?raw=1", NAVEGADOR, b"");
+    assert_eq!(bruto_q.body, MD_PROVA, "?raw devolve o .md");
+
+    // Rebake do GET: sem o .html em disco, quem serve regenera com
+    // o created_at gravado — a página do RS é byte a byte a do PHP.
+    std::fs::remove_file(dados.join("files/docphp.html")).unwrap();
+    let rebake_rs = pedido(rs, "GET", "/docphp", NAVEGADOR, b"");
+    assert_eq!(rebake_rs.status, 200, "rebake RS: status");
+    assert!(arquivo_existe(&dados, "docphp.html"), "rebake regravou o html");
+    std::fs::remove_file(dados.join("files/docphp.html")).unwrap();
+    let rebake_php = pedido(php, "GET", "/docphp", NAVEGADOR, b"");
+    assert_eq!(
+        rebake_rs.body, rebake_php.body,
+        "rebake do GET byte a byte RS x PHP"
+    );
+    assert_eq!(rebake_rs.body, assado_php, "rebake reproduz o assado");
+
+    // Tema acad no upload: data guarda acad e a página sai acad.
+    let up_acad_php = sobe_upload(
+        php,
+        &[("customName", "acadphp.md"), ("doc", "1"), ("theme", "acad")],
+        Some(("file", "meu-texto.md", MD_PROVA)),
+        &[],
+    );
+    assert_eq!(up_acad_php.status, 200, "upload PHP acad: {}", up_acad_php.texto());
+    let up_acad_rs = sobe_upload(
+        rs,
+        &[("customName", "acadrs.md"), ("doc", "1"), ("theme", "acad")],
+        Some(("file", "meu-texto.md", MD_PROVA)),
+        &[],
+    );
+    assert_eq!(up_acad_rs.status, 200, "upload RS acad: {}", up_acad_rs.texto());
+    let assado_acad_php = le_arquivo(&dados, "acadphp.html");
+    let assado_acad_rs = le_arquivo(&dados, "acadrs.html");
+    assert_eq!(
+        normaliza(&assado_acad_rs, "acadrs"),
+        normaliza(&assado_acad_php, "acadphp"),
+        "assado acad bate"
+    );
+    assert!(
+        String::from_utf8_lossy(&assado_acad_rs).contains("acad"),
+        "página acad carrega o tema"
+    );
+    let item_acad = pedido(php, "GET", "/api/items?search=acadrs", &[AUTH], b"");
+    assert!(
+        item_acad.texto().contains("acad"),
+        "data do item acad guarda o tema: {}",
+        item_acad.texto()
+    );
+
+    // Outras marcas de doc: render=md (PHP) e o cabeçalho
+    // Fuxico-Doc (RS) produzem o mesmo tipo de item.
+    let up_render = sobe_upload(
+        php,
+        &[("customName", "rendphp.md"), ("render", "md")],
+        Some(("file", "meu-texto.md", MD_PROVA)),
+        &[],
+    );
+    assert_eq!(up_render.status, 200, "upload render=md: {}", up_render.texto());
+    assert_eq!(up_render.texto(), "http://paridade.local/rendphp\n");
+    let up_cab = sobe_upload(
+        rs,
+        &[("customName", "cabrs.md")],
+        Some(("file", "meu-texto.md", MD_PROVA)),
+        &[("Fuxico-Doc", "true")],
+    );
+    assert_eq!(up_cab.status, 200, "upload Fuxico-Doc: {}", up_cab.texto());
+    assert_eq!(up_cab.texto(), "http://paridade.local/cabrs\n");
+    for slug in ["rendphp", "cabrs"] {
+        let item = pedido(php, "GET", &format!("/api/items?search={slug}"), &[AUTH], b"");
+        assert!(
+            item.texto().contains("\"type\":\"doc\""),
+            "{slug} virou doc: {}",
+            item.texto()
+        );
+    }
+
+    // Arquivo .txt com marca doc: o mime text/plain do validador
+    // conta como Markdown pro PHP — vira doc dos dois lados.
+    let up_txt_php = sobe_upload(
+        php,
+        &[("customName", "notaphp.txt"), ("doc", "1")],
+        Some(("file", "nota.txt", MD_PROVA)),
+        &[],
+    );
+    assert_eq!(up_txt_php.status, 200, "upload txt PHP: {}", up_txt_php.texto());
+    let up_txt_rs = sobe_upload(
+        rs,
+        &[("customName", "notars.txt"), ("doc", "1")],
+        Some(("file", "nota.txt", MD_PROVA)),
+        &[],
+    );
+    assert_eq!(up_txt_rs.status, 200, "upload txt RS: {}", up_txt_rs.texto());
+    let item_txt = pedido(rs, "GET", "/api/items?search=notars", &[AUTH], b"");
+    assert!(
+        item_txt.texto().contains("\"type\":\"doc\""),
+        "txt com doc=1 vira doc: {}",
+        item_txt.texto()
+    );
+
+    // Sem marca, .md segue arquivo comum (regressão da fatia 2):
+    // URL com extensão e pré-download no navegador.
+    let up_file = sobe_upload(
+        rs,
+        &[("customName", "solto.md")],
+        Some(("file", "meu-texto.md", MD_PROVA)),
+        &[],
+    );
+    assert_eq!(up_file.status, 200, "upload sem marca: {}", up_file.texto());
+    assert_eq!(up_file.texto(), "http://paridade.local/solto.md\n");
+    let item_file = pedido(php, "GET", "/api/items?search=solto", &[AUTH], b"");
+    assert!(
+        item_file.texto().contains("\"type\":\"file\""),
+        "sem marca é file: {}",
+        item_file.texto()
+    );
+
+    // Doc oneshot: o PHP apaga arquivos e item ANTES de servir o
+    // GET — o comportamento observado no PHP é o contrato do RS.
+    let up_once_php = sobe_upload(
+        php,
+        &[("customName", "oncephp.md"), ("doc", "1"), ("oneshot", "1")],
+        Some(("file", "meu-texto.md", MD_PROVA)),
+        &[],
+    );
+    assert_eq!(up_once_php.status, 200, "upload oneshot PHP: {}", up_once_php.texto());
+    let up_once_rs = sobe_upload(
+        rs,
+        &[("customName", "oncers.md"), ("doc", "1"), ("oneshot", "1")],
+        Some(("file", "meu-texto.md", MD_PROVA)),
+        &[],
+    );
+    assert_eq!(up_once_rs.status, 200, "upload oneshot RS: {}", up_once_rs.texto());
+    let get_once_php = pedido(php, "GET", "/oncephp", NAVEGADOR, b"");
+    let get_once_rs = pedido(rs, "GET", "/oncers", NAVEGADOR, b"");
+    assert_eq!(
+        get_once_rs.status, get_once_php.status,
+        "oneshot: status do GET igual ao do PHP"
+    );
+    assert_eq!(
+        get_once_rs.body, get_once_php.body,
+        "oneshot: corpo do GET igual ao do PHP"
+    );
+    let depois_php = pedido(php, "GET", "/oncephp", NAVEGADOR, b"");
+    let depois_rs = pedido(rs, "GET", "/oncers", NAVEGADOR, b"");
+    assert_eq!(depois_php.status, 404, "oneshot PHP some depois do GET");
+    assert_eq!(depois_rs.status, 404, "oneshot RS some depois do GET");
+}
+
+#[test]
+fn patch_de_doc_rebake_bate_com_o_php() {
+    if !php_disponivel() {
+        eprintln!("php ausente no PATH: teste de paridade ignorado");
+        return;
+    }
+    let dados = std::env::temp_dir().join(format!(
+        "fuxico-rs-paridade79-patch-{}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&dados).unwrap();
+    let (php, rs, _guardas) = sobe_par(&dados);
+
+    // Dois arquivos .md comuns, um por servidor.
+    let up_php = sobe_upload(
+        php,
+        &[("customName", "virarphp.md")],
+        Some(("file", "meu-texto.md", MD_PROVA)),
+        &[],
+    );
+    assert_eq!(up_php.status, 200, "upload base PHP: {}", up_php.texto());
+    let up_rs = sobe_upload(
+        rs,
+        &[("customName", "virarrs.md")],
+        Some(("file", "meu-texto.md", MD_PROVA)),
+        &[],
+    );
+    assert_eq!(up_rs.status, 200, "upload base RS: {}", up_rs.texto());
+    assert!(!arquivo_existe(&dados, "virarphp.html"), "file não tem assado");
+    assert!(!arquivo_existe(&dados, "virarrs.html"), "file não tem assado");
+
+    // Virar doc pelo PATCH: assa o html (e não toca num PDF em
+    // cache — o PHP só apaga o PDF no rebake e no content).
+    std::fs::write(dados.join("files/virarphp.pdf"), b"%PDF-falso").unwrap();
+    std::fs::write(dados.join("files/virarrs.pdf"), b"%PDF-falso").unwrap();
+    let p_php = patch_json(php, "virarphp", "{\"type\":\"doc\"}");
+    assert_eq!(p_php.status, 200, "PATCH PHP vira doc: {}", p_php.texto());
+    assert!(
+        p_php.texto().contains("\"type\":\"doc\""),
+        "resposta do PATCH traz o doc: {}",
+        p_php.texto()
+    );
+    let p_rs = patch_json(rs, "virarrs", "{\"type\":\"doc\"}");
+    assert_eq!(p_rs.status, 200, "PATCH RS vira doc: {}", p_rs.texto());
+    assert!(
+        p_rs.texto().contains("\"type\":\"doc\""),
+        "resposta do PATCH traz o doc: {}",
+        p_rs.texto()
+    );
+    assert!(arquivo_existe(&dados, "virarphp.html"), "virar doc assou (PHP)");
+    assert!(arquivo_existe(&dados, "virarrs.html"), "virar doc assou (RS)");
+    assert!(
+        arquivo_existe(&dados, "virarphp.pdf"),
+        "virar doc NÃO apaga o PDF em cache (PHP)"
+    );
+    assert!(
+        arquivo_existe(&dados, "virarrs.pdf"),
+        "virar doc NÃO apaga o PDF em cache (RS)"
+    );
+    assert_eq!(
+        normaliza(&le_arquivo(&dados, "virarrs.html"), "virarrs"),
+        normaliza(&le_arquivo(&dados, "virarphp.html"), "virarphp"),
+        "assado do PATCH bate"
+    );
+    // E o GET passa a servir a página nos dois leitores.
+    let g = pedido(rs, "GET", "/virarphp", NAVEGADOR, b"");
+    assert_eq!(g.status, 200, "GET do virado: status");
+    assert_eq!(
+        g.header("content-type"),
+        "text/html; charset=UTF-8",
+        "GET do virado serve a página"
+    );
+
+    // Troca de tema em doc: rebake com o tema novo e PDF apagado.
+    let p_tema_php = patch_json(php, "virarphp", "{\"theme\":\"acad\"}");
+    assert_eq!(p_tema_php.status, 200, "PATCH tema PHP: {}", p_tema_php.texto());
+    let p_tema_rs = patch_json(rs, "virarrs", "{\"theme\":\"acad\"}");
+    assert_eq!(p_tema_rs.status, 200, "PATCH tema RS: {}", p_tema_rs.texto());
+    assert!(!arquivo_existe(&dados, "virarphp.pdf"), "tema apaga o PDF (PHP)");
+    assert!(!arquivo_existe(&dados, "virarrs.pdf"), "tema apaga o PDF (RS)");
+    assert_eq!(
+        normaliza(&le_arquivo(&dados, "virarrs.html"), "virarrs"),
+        normaliza(&le_arquivo(&dados, "virarphp.html"), "virarphp"),
+        "assado com tema novo bate"
+    );
+
+    // Rebake explícito depois de trocar a fonte em disco.
+    let md_novo: &[u8] = b"# Fonte Trocada\n\nConteudo novo da fonte.\n";
+    std::fs::write(dados.join("files/virarphp.md"), md_novo).unwrap();
+    std::fs::write(dados.join("files/virarrs.md"), md_novo).unwrap();
+    std::fs::write(dados.join("files/virarphp.pdf"), b"%PDF-falso").unwrap();
+    std::fs::write(dados.join("files/virarrs.pdf"), b"%PDF-falso").unwrap();
+    let p_reb_php = patch_json(php, "virarphp", "{\"rebake\":true}");
+    assert_eq!(p_reb_php.status, 200, "PATCH rebake PHP: {}", p_reb_php.texto());
+    let p_reb_rs = patch_json(rs, "virarrs", "{\"rebake\":true}");
+    assert_eq!(p_reb_rs.status, 200, "PATCH rebake RS: {}", p_reb_rs.texto());
+    assert!(
+        String::from_utf8_lossy(&le_arquivo(&dados, "virarphp.html"))
+            .contains("Fonte Trocada"),
+        "rebake PHP usa a fonte nova"
+    );
+    assert!(
+        String::from_utf8_lossy(&le_arquivo(&dados, "virarrs.html"))
+            .contains("Fonte Trocada"),
+        "rebake RS usa a fonte nova"
+    );
+    assert!(!arquivo_existe(&dados, "virarphp.pdf"), "rebake apaga o PDF (PHP)");
+    assert!(!arquivo_existe(&dados, "virarrs.pdf"), "rebake apaga o PDF (RS)");
+
+    // Editar content de doc: grava a fonte, rebake dela e apaga o
+    // PDF; o bruto passa a devolver o conteúdo novo.
+    let md_editado: &[u8] = b"# Editado\n\nTexto editado pela API.\n";
+    std::fs::write(dados.join("files/virarphp.pdf"), b"%PDF-falso").unwrap();
+    std::fs::write(dados.join("files/virarrs.pdf"), b"%PDF-falso").unwrap();
+    let corpo_edit =
+        "{\"content\":\"# Editado\\n\\nTexto editado pela API.\\n\"}";
+    let p_edit_php = patch_json(php, "virarphp", corpo_edit);
+    assert_eq!(p_edit_php.status, 200, "PATCH content PHP: {}", p_edit_php.texto());
+    let p_edit_rs = patch_json(rs, "virarrs", corpo_edit);
+    assert_eq!(p_edit_rs.status, 200, "PATCH content RS: {}", p_edit_rs.texto());
+    assert_eq!(
+        le_arquivo(&dados, "virarrs.md"),
+        md_editado,
+        "content gravou a fonte (RS)"
+    );
+    assert!(
+        String::from_utf8_lossy(&le_arquivo(&dados, "virarrs.html"))
+            .contains("Editado"),
+        "content rebake no RS"
+    );
+    assert!(
+        String::from_utf8_lossy(&le_arquivo(&dados, "virarphp.html"))
+            .contains("Editado"),
+        "content rebake no PHP"
+    );
+    assert!(!arquivo_existe(&dados, "virarrs.pdf"), "content apaga o PDF (RS)");
+    assert!(!arquivo_existe(&dados, "virarphp.pdf"), "content apaga o PDF (PHP)");
+    let bruto = pedido(rs, "GET", "/virarrs", &[CURL], b"");
+    assert_eq!(bruto.body, md_editado, "bruto devolve o conteúdo editado");
+
+    // Virar file de volta: o assado some e o GET volta ao
+    // pré-download.
+    let p_file_php = patch_json(php, "virarphp", "{\"type\":\"file\"}");
+    assert_eq!(p_file_php.status, 200, "PATCH file PHP: {}", p_file_php.texto());
+    let p_file_rs = patch_json(rs, "virarrs", "{\"type\":\"file\"}");
+    assert_eq!(p_file_rs.status, 200, "PATCH file RS: {}", p_file_rs.texto());
+    assert!(!arquivo_existe(&dados, "virarphp.html"), "virar file apaga o assado (PHP)");
+    assert!(!arquivo_existe(&dados, "virarrs.html"), "virar file apaga o assado (RS)");
+    let g_file = pedido(rs, "GET", "/virarrs", NAVEGADOR, b"");
+    assert_eq!(g_file.status, 200, "GET do desvirado: status");
+    assert!(
+        !g_file.texto().contains("fuxico-article"),
+        "GET do desvirado não é a página de doc"
+    );
+}
+
+// ---------- PDF via Joaju (dublê local chamado pelos dois lados) ----------
+
+#[derive(Clone, Copy, PartialEq)]
+enum ModoJoaju {
+    Sucesso,
+    Falha,
+    Lixo,
+}
+
+struct DubleJoaju {
+    pedidos: std::sync::Arc<
+        std::sync::Mutex<Vec<(String, String, Vec<u8>)>>,
+    >,
+    modo: std::sync::Arc<std::sync::Mutex<ModoJoaju>>,
+}
+
+const PDF_FALSO: &[u8] = b"%PDF-1.4 dubl\xc3\xaa do Joaju para a paridade do Fuxico: bytes suficientes para passar do corte de cem do compileDocToPdf do PHP, com o prefixo certo e corpo estavel.";
+
+fn sobe_duble() -> (u16, DubleJoaju) {
+    let pedidos = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let modo = std::sync::Arc::new(std::sync::Mutex::new(ModoJoaju::Sucesso));
+    let duble = DubleJoaju {
+        pedidos: pedidos.clone(),
+        modo: modo.clone(),
+    };
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let porta = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for fluxo in listener.incoming() {
+            let Ok(mut s) = fluxo else { continue };
+            s.set_read_timeout(Some(Duration::from_secs(10))).ok();
+            let mut bruto = Vec::new();
+            let mut buf = [0u8; 8192];
+            let mut fim_cab = None;
+            let mut resto: Vec<u8> = Vec::new();
+            while fim_cab.is_none() {
+                match s.read(&mut buf) {
+                    Ok(0) => break,
+                    Ok(n) => {
+                        bruto.extend_from_slice(&buf[..n]);
+                        if let Some(p) = bruto.windows(4).position(|w| w == b"\r\n\r\n") {
+                            fim_cab = Some(p);
+                            resto = bruto[p + 4..].to_vec();
+                        }
+                    }
+                    Err(_) => break,
+                }
+            }
+            let Some(fim) = fim_cab else { continue };
+            let cab = String::from_utf8_lossy(&bruto[..fim]).into_owned();
+            let mut caminho = String::new();
+            let mut ct = String::new();
+            let mut esperado = 0usize;
+            let mut espera_continue = false;
+            for (i, linha) in cab.lines().enumerate() {
+                if i == 0 {
+                    caminho = linha
+                        .split_whitespace()
+                        .nth(1)
+                        .unwrap_or("")
+                        .to_string();
+                } else if let Some((k, v)) = linha.split_once(':') {
+                    let k = k.trim().to_lowercase();
+                    let v = v.trim().to_string();
+                    if k == "content-type" {
+                        ct = v;
+                    } else if k == "content-length" {
+                        esperado = v.parse().unwrap_or(0);
+                    } else if k == "expect" && v.contains("100-continue") {
+                        espera_continue = true;
+                    }
+                }
+            }
+            if espera_continue {
+                s.write_all(b"HTTP/1.1 100 Continue\r\n\r\n").ok();
+            }
+            while resto.len() < esperado {
+                match s.read(&mut buf) {
+                    Ok(0) => break,
+                    Ok(n) => resto.extend_from_slice(&buf[..n]),
+                    Err(_) => break,
+                }
+            }
+            resto.truncate(esperado);
+            pedidos.lock().unwrap().push((caminho, ct, resto));
+            let (status, corpo): (&str, Vec<u8>) = match *modo.lock().unwrap() {
+                ModoJoaju::Sucesso => ("200 OK", PDF_FALSO.to_vec()),
+                ModoJoaju::Falha => ("500 Internal Server Error", b"erro do joaju".to_vec()),
+                ModoJoaju::Lixo => ("200 OK", b"isto nao e um pdf".to_vec()),
+            };
+            let resp = format!(
+                "HTTP/1.1 {status}\r\nContent-Type: application/pdf\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                corpo.len()
+            );
+            s.write_all(resp.as_bytes()).ok();
+            s.write_all(&corpo).ok();
+        }
+    });
+    (porta, duble)
+}
+
+/// Despeja as entradas de um ZIP (nome, tamanho, sha256) via
+/// python3, na ordem do diretório central — o payload ZIP do
+/// /compile do PHP (DEFLATE) e o do RS (STORE) comparam assim,
+/// entrada a entrada, sem depender do método.
+fn despeja_zip(dados: &[u8], rotulo: &str) -> String {
+    let dir = std::env::temp_dir().join(format!(
+        "fuxico-rs-paridade79-zip-{rotulo}-{}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let caminho = dir.join("payload.zip");
+    std::fs::write(&caminho, dados).unwrap();
+    let saida = Command::new("python3")
+        .arg("-c")
+        .arg(
+            "import sys,zipfile,hashlib\nz=zipfile.ZipFile(sys.argv[1])\nfor n in z.namelist():\n d=z.read(n)\n print(n, len(d), hashlib.sha256(d).hexdigest())",
+        )
+        .arg(&caminho)
+        .output()
+        .expect("python3 lê o zip");
+    assert!(
+        saida.status.success(),
+        "python3 lê o zip {rotulo}: {}",
+        String::from_utf8_lossy(&saida.stderr)
+    );
+    String::from_utf8_lossy(&saida.stdout).into_owned()
+}
+
+fn encurta_mtime(dados: &std::path::Path, nome: &str, epoch: i64) {
+    let caminho = dados.join("files").join(nome);
+    let saida = Command::new("touch")
+        .arg("-d")
+        .arg(format!("@{epoch}"))
+        .arg(&caminho)
+        .output()
+        .expect("touch no arquivo");
+    assert!(saida.status.success(), "touch {nome} em {epoch}");
+}
+
+#[test]
+fn pdf_de_doc_via_joaju_bate_com_o_php() {
+    if !php_disponivel() {
+        eprintln!("php ausente no PATH: teste de paridade ignorado");
+        return;
+    }
+    let (porta_duble, duble) = sobe_duble();
+    let url_joaju = format!("http://127.0.0.1:{porta_duble}");
+    let dados = std::env::temp_dir().join(format!(
+        "fuxico-rs-paridade79-pdf-{}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&dados).unwrap();
+    let (php, rs, _guardas) = sobe_par_joaju(&dados, Some(&url_joaju));
+
+    let md_pdf: &[u8] = "# Título PDF\n\nTexto com \"aspas\" e ação.\n".as_bytes();
+    let up_php = sobe_upload(
+        php,
+        &[("customName", "pdfphp.md"), ("doc", "1")],
+        Some(("file", "meu-texto.md", md_pdf)),
+        &[],
+    );
+    assert_eq!(up_php.status, 200, "upload doc PHP: {}", up_php.texto());
+    let up_rs = sobe_upload(
+        rs,
+        &[("customName", "pdfrs.md"), ("doc", "1")],
+        Some(("file", "meu-texto.md", md_pdf)),
+        &[],
+    );
+    assert_eq!(up_rs.status, 200, "upload doc RS: {}", up_rs.texto());
+
+    // Primeira compilação pelo PHP: PDF servido com os cabeçalhos
+    // exatos, e o dublê recebeu o payload JSON do json_encode.
+    let pdf1 = pedido(php, "GET", "/pdfphp/pdf", NAVEGADOR, b"");
+    assert_eq!(pdf1.status, 200, "GET /pdf PHP: {}", pdf1.texto());
+    assert_eq!(pdf1.body, PDF_FALSO, "corpo é o PDF do dublê");
+    assert_eq!(pdf1.header("content-type"), "application/pdf");
+    assert_eq!(
+        pdf1.header("content-disposition"),
+        "inline; filename=\"meu-texto.pdf\""
+    );
+    assert_eq!(pdf1.header("cache-control"), "public, max-age=86400");
+    assert_eq!(
+        pdf1.header("content-length"),
+        PDF_FALSO.len().to_string()
+    );
+    {
+        let pedidos = duble.pedidos.lock().unwrap();
+        assert_eq!(pedidos.len(), 1, "uma chamada ao Joaju");
+        let (caminho, ct, corpo) = &pedidos[0];
+        assert_eq!(caminho, "/compile", "payload vai pro /compile");
+        assert_eq!(ct, "application/json", "sem assets é JSON");
+        let esperado = "{\"markdown\":\"# T\\u00edtulo PDF\\n\\nTexto com \\\"aspas\\\" e a\\u00e7\\u00e3o.\\n\"}";
+        assert_eq!(
+            String::from_utf8_lossy(corpo),
+            esperado,
+            "payload JSON é o json_encode do PHP"
+        );
+    }
+    assert!(arquivo_existe(&dados, "pdfphp.pdf"), "cache do PDF gravado");
+
+    // Cache válido: o RS serve o mesmo PDF sem chamar o Joaju, e a
+    // rota .pdf dos dois lados serve o cache.
+    let pdf2 = pedido(rs, "GET", "/pdfphp/pdf", NAVEGADOR, b"");
+    assert_eq!(pdf2.status, 200, "GET /pdf RS com cache");
+    assert_eq!(pdf2.body, PDF_FALSO, "RS serve o cache");
+    assert_eq!(
+        duble.pedidos.lock().unwrap().len(),
+        1,
+        "cache válido não recompila"
+    );
+    let pdf3 = pedido(rs, "GET", "/pdfphp.pdf", NAVEGADOR, b"");
+    assert_eq!(pdf3.status, 200, "GET .pdf RS");
+    assert_eq!(pdf3.body, PDF_FALSO, ".pdf serve o cache");
+    let pdf4 = pedido(php, "GET", "/pdfphp.pdf", NAVEGADOR, b"");
+    assert_eq!(pdf4.body, PDF_FALSO, ".pdf do PHP serve o cache");
+    assert_eq!(
+        duble.pedidos.lock().unwrap().len(),
+        1,
+        ".pdf também usa o cache"
+    );
+
+    // Compilação pelo RS (item pdfrs): mesmo PDF, segundo payload
+    // idêntico ao do PHP.
+    let pdf5 = pedido(rs, "GET", "/pdfrs/pdf", NAVEGADOR, b"");
+    assert_eq!(pdf5.status, 200, "GET /pdf do item RS");
+    assert_eq!(pdf5.body, PDF_FALSO);
+    {
+        let pedidos = duble.pedidos.lock().unwrap();
+        assert_eq!(pedidos.len(), 2, "RS compilou uma vez");
+        assert_eq!(
+            pedidos[1].2, pedidos[0].2,
+            "payload do RS é byte a byte o do PHP"
+        );
+        assert_eq!(pedidos[1].1, "application/json");
+    }
+
+    // Fonte mais nova que o cache invalida: tocar o .md pro futuro
+    // faz os dois lados recompilarem a cada pedido.
+    let futuro = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64
+        + 3600;
+    encurta_mtime(&dados, "pdfphp.md", futuro);
+    let pdf6 = pedido(rs, "GET", "/pdfphp/pdf", NAVEGADOR, b"");
+    assert_eq!(pdf6.status, 200, "recompila com fonte nova (RS)");
+    assert_eq!(
+        duble.pedidos.lock().unwrap().len(),
+        3,
+        "RS recompilou com a fonte mais nova"
+    );
+    let pdf7 = pedido(php, "GET", "/pdfphp/pdf", NAVEGADOR, b"");
+    assert_eq!(pdf7.status, 200, "recompila com fonte nova (PHP)");
+    assert_eq!(
+        duble.pedidos.lock().unwrap().len(),
+        4,
+        "PHP também recompila (o cache segue mais velho que a fonte)"
+    );
+
+    // Com assets, o payload é o ZIP: mesmas entradas e conteúdos
+    // nos dois lados (o método de compressão pode divergir).
+    let png: &[u8] = b"\x89PNG\r\n\x1a\nfake-png-da-prova";
+    let up_assets = sobe_upload_multi(
+        php,
+        &[("customName", "zipdoc.md"), ("doc", "1")],
+        &[
+            ("file", "meu-texto.md", md_pdf),
+            ("assets[]", "foto.png", png),
+        ],
+        &[],
+    );
+    assert_eq!(up_assets.status, 200, "upload com assets: {}", up_assets.texto());
+    assert!(
+        arquivo_existe(&dados, "zipdoc_assets/foto.png"),
+        "asset gravado em <slug>_assets"
+    );
+    let antes = duble.pedidos.lock().unwrap().len();
+    let pdf_zip_php = pedido(php, "GET", "/zipdoc/pdf", NAVEGADOR, b"");
+    assert_eq!(pdf_zip_php.status, 200, "GET /pdf com assets (PHP)");
+    assert_eq!(pdf_zip_php.body, PDF_FALSO);
+    let despejo_php = {
+        let pedidos = duble.pedidos.lock().unwrap();
+        assert_eq!(pedidos.len(), antes + 1, "PHP compilou o zipdoc");
+        let (_, ct, corpo) = &pedidos[antes];
+        assert_eq!(ct, "application/zip", "com assets o payload é ZIP");
+        despeja_zip(corpo, "php")
+    };
+    assert!(
+        despejo_php.contains("main.md"),
+        "zip tem main.md: {despejo_php}"
+    );
+    assert!(
+        despejo_php.contains("attachments/foto.png"),
+        "zip tem attachments/foto.png: {despejo_php}"
+    );
+    assert!(
+        despejo_php.contains("\nfoto.png "),
+        "zip tem foto.png na raiz: {despejo_php}"
+    );
+    // Apaga o cache e recompila pelo RS: o ZIP dele tem as mesmas
+    // entradas e conteúdos.
+    std::fs::remove_file(dados.join("files/zipdoc.pdf")).unwrap();
+    let pdf_zip_rs = pedido(rs, "GET", "/zipdoc/pdf", NAVEGADOR, b"");
+    assert_eq!(pdf_zip_rs.status, 200, "GET /pdf com assets (RS)");
+    assert_eq!(pdf_zip_rs.body, PDF_FALSO);
+    let despejo_rs = {
+        let pedidos = duble.pedidos.lock().unwrap();
+        assert_eq!(pedidos.len(), antes + 2, "RS recompilou o zipdoc");
+        let (_, ct, corpo) = &pedidos[antes + 1];
+        assert_eq!(ct, "application/zip", "RS também manda ZIP");
+        despeja_zip(corpo, "rs")
+    };
+    assert_eq!(
+        despejo_rs, despejo_php,
+        "entradas e conteúdos do ZIP batem"
+    );
+
+    // Falha do Joaju: /<slug>/pdf é o 502 exato dos dois lados;
+    // /<slug>.pdf cai pro GET normal do doc (a página assada).
+    *duble.modo.lock().unwrap() = ModoJoaju::Falha;
+    let up_fail = sobe_upload(
+        rs,
+        &[("customName", "falhapdf.md"), ("doc", "1")],
+        Some(("file", "meu-texto.md", md_pdf)),
+        &[],
+    );
+    assert_eq!(up_fail.status, 200, "upload do doc da falha: {}", up_fail.texto());
+    for (porta, quem) in [(rs, "RS"), (php, "PHP")] {
+        let r = pedido(porta, "GET", "/falhapdf/pdf", NAVEGADOR, b"");
+        assert_eq!(r.status, 502, "falha no /pdf ({quem})");
+        assert_eq!(
+            r.texto(),
+            "Erro ao compilar PDF via Joaju.\n",
+            "corpo do 502 ({quem})"
+        );
+        assert_eq!(
+            r.header("content-type"),
+            "text/plain; charset=UTF-8",
+            "content-type do 502 ({quem})"
+        );
+    }
+    let cai_rs = pedido(rs, "GET", "/falhapdf.pdf", NAVEGADOR, b"");
+    let cai_php = pedido(php, "GET", "/falhapdf.pdf", NAVEGADOR, b"");
+    assert_eq!(cai_rs.status, 200, ".pdf com falha cai pro GET (RS)");
+    assert_eq!(cai_php.status, 200, ".pdf com falha cai pro GET (PHP)");
+    assert_eq!(
+        cai_rs.body, cai_php.body,
+        ".pdf com falha: a página servida é a mesma"
+    );
+    assert_eq!(
+        cai_rs.header("content-type"),
+        "text/html; charset=UTF-8",
+        ".pdf com falha serve o HTML assado"
+    );
+
+    // Resposta 200 que não é PDF também é falha pros dois lados.
+    *duble.modo.lock().unwrap() = ModoJoaju::Lixo;
+    let r_lixo_rs = pedido(rs, "GET", "/falhapdf/pdf", NAVEGADOR, b"");
+    assert_eq!(r_lixo_rs.status, 502, "lixo do Joaju é 502 no RS");
+    let r_lixo_php = pedido(php, "GET", "/falhapdf/pdf", NAVEGADOR, b"");
+    assert_eq!(r_lixo_php.status, 502, "lixo do Joaju é 502 no PHP");
 }
