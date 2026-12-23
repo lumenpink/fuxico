@@ -65,6 +65,10 @@ pub struct Config {
     /// `FUXICO_MOCAMBO_STREAM_BASE_URL` — base esperada do stream
     /// interno do Mocambo, sem barra final.
     pub mocambo_stream_base: String,
+    /// `FUXICO_JOAJU_URL` — base do Joaju pro `compileDocToPdf`
+    /// (`Config::joajuUrl` + `App::getJoajuUrl` do PHP: padrão
+    /// `http://joaju:3000`, sem barra final).
+    pub joaju_url: String,
 }
 
 impl Config {
@@ -113,6 +117,12 @@ impl Config {
             .unwrap_or_default()
             .trim_end_matches('/')
             .to_string();
+        let joaju_url = std::env::var("FUXICO_JOAJU_URL")
+            .ok()
+            .filter(|v| !v.is_empty())
+            .unwrap_or_else(|| "http://joaju:3000".to_string())
+            .trim_end_matches('/')
+            .to_string();
         Config {
             public_mode,
             max_upload_size,
@@ -127,6 +137,7 @@ impl Config {
             secret_slug_len,
             mocambo_secret,
             mocambo_stream_base,
+            joaju_url,
         }
     }
 
@@ -491,8 +502,9 @@ async fn raiz_any(
 }
 
 /// `App::handleUpload` do PHP, fatia #77: arquivo multipart e encurtar.
-/// Gist (`files[]`/`type=gist`), busca remota e resenha são fatias
-/// próprias e respondem 501 aqui.
+/// A marca de documento (`doc`) é da fatia #79: assa o HTML na
+/// criação e guarda os `assets[]`. Gist (`files[]`/`type=gist`),
+/// busca remota e resenha são fatias próprias e respondem 501 aqui.
 async fn upload(
     st: &Arc<Estado>,
     query: &HashMap<String, String>,
@@ -655,21 +667,103 @@ async fn upload(
             )
             .into_response();
         }
+
+        // Marca de documento do PHP: `doc` no POST ou na query,
+        // `render` em {true,1,md,markdown,doc}, `type=doc` ou o
+        // cabeçalho `Fuxico-Doc` verdadeiro — e a fonte precisa
+        // ser Markdown (extensão `md` ou o mime do validador).
+        let render_doc = form
+            .get("render")
+            .map(|r| ["true", "1", "md", "markdown", "doc"].contains(&r.to_lowercase().as_str()))
+            .unwrap_or(false);
+        let marca_doc = form.tem("doc")
+            || query.contains_key("doc")
+            || render_doc
+            || form.get("type") == Some("doc")
+            || headers
+                .get("fuxico-doc")
+                .and_then(|v| v.to_str().ok())
+                .map(php_filter_bool)
+                .unwrap_or(false);
+        let eh_markdown = ext == "md"
+            || ["text/markdown", "text/x-markdown", "text/plain"]
+                .contains(&validacao.mime.as_str());
+        let eh_doc = marca_doc && eh_markdown;
+
+        let mut dados_item: Option<String> = None;
+        if eh_doc {
+            let tema = if form
+                .get("theme")
+                .map(|t| t.to_lowercase() == "acad")
+                .unwrap_or(false)
+            {
+                "acad"
+            } else {
+                "zine"
+            };
+            let opcoes = markdown::OpcoesMarkdown {
+                titulo: Some(mime::nome_sem_extensao(&nome_arq)),
+                slug: Some(slug.clone()),
+                nome_original: Some(nome_arq.clone()),
+                tema_padrao: Some(tema.to_string()),
+                criado_em: Some(agora()),
+                ..Default::default()
+            };
+            let assado = markdown::renderizar_pagina(&texto_fonte(&arq.data), &opcoes);
+            let _ = std::fs::write(st.caminho_arquivo(&format!("{slug}.html")), assado);
+            let _ = std::fs::remove_file(st.caminho_arquivo(&format!("{slug}.pdf")));
+            // Assets anexados (`assets[]`): cada um pelo nome base
+            // em `<slug>_assets/`, como o PHP.
+            let assets: Vec<&proto::Parte> = form
+                .partes
+                .iter()
+                .filter(|p| {
+                    p.name == "assets[]"
+                        && p.filename
+                            .as_deref()
+                            .map(|f| !f.is_empty())
+                            .unwrap_or(false)
+                })
+                .collect();
+            if !assets.is_empty() {
+                let dir = cfg.files_dir.join(format!("{slug}_assets"));
+                let _ = std::fs::create_dir_all(&dir);
+                for parte in assets {
+                    let nome = parte
+                        .filename
+                        .as_deref()
+                        .unwrap_or("")
+                        .rsplit('/')
+                        .next()
+                        .unwrap_or("");
+                    if !nome.is_empty() {
+                        let _ = std::fs::write(dir.join(nome), &parte.data);
+                    }
+                }
+            }
+            dados_item = Some(format!("{{\"theme\":\"{tema}\"}}"));
+        }
+
         let novo = NovoItem {
             slug: slug.clone(),
             original_name: Some(nome_arq.clone()),
-            tipo: "file".into(),
+            tipo: if eh_doc { "doc".into() } else { "file".into() },
             target_url: None,
             file_path: Some(alvo),
-            mime_type: Some(validacao.mime.clone()),
+            mime_type: Some(if eh_doc {
+                "text/markdown".into()
+            } else {
+                validacao.mime.clone()
+            }),
             size: arq.data.len() as i64,
             x_token: x_token.clone(),
             is_oneshot: oneshot,
             expires_at,
             user_id,
+            data: dados_item,
         };
         st.db.create_item(&novo, &hex_aleatorio(8), agora());
-        let url_ext = if ext.is_empty() {
+        let url_ext = if eh_doc || ext.is_empty() {
             String::new()
         } else {
             format!(".{ext}")
@@ -712,6 +806,7 @@ async fn upload(
             is_oneshot: oneshot,
             expires_at,
             user_id,
+            data: None,
         };
         st.db.create_item(&novo, &hex_aleatorio(8), agora());
         return Resp::texto(
@@ -968,8 +1063,20 @@ fn stream_arquivo(st: &Arc<Estado>, item: &Item, partes: &[&str], headers: &Head
     if queima {
         let _ = std::fs::remove_file(&caminho);
     }
-    let tamanho = bytes.len() as i64;
+    servir_stream(bytes, &mime, &display, inline, headers)
+}
 
+/// O miolo do `Storage::streamFile` do PHP sobre os bytes já
+/// lidos: cabeçalhos de segurança, disposição e o Range com a
+/// regex sem âncora (416 quando a faixa não cabe no arquivo).
+fn servir_stream(
+    bytes: Vec<u8>,
+    mime: &str,
+    display: &str,
+    inline: bool,
+    headers: &HeaderMap,
+) -> Response {
+    let tamanho = bytes.len() as i64;
     let disposicao = format!(
         "{}; filename=\"{}\"",
         if inline { "inline" } else { "attachment" },
@@ -980,7 +1087,7 @@ fn stream_arquivo(st: &Arc<Estado>, item: &Item, partes: &[&str], headers: &Head
         headers: vec![
             ("x-content-type-options".into(), "nosniff".into()),
             ("accept-ranges".into(), "bytes".into()),
-            ("content-type".into(), mime),
+            ("content-type".into(), mime.to_string()),
             ("content-disposition".into(), disposicao),
         ],
         body: Vec::new(),
@@ -1026,6 +1133,216 @@ fn stream_arquivo(st: &Arc<Estado>, item: &Item, partes: &[&str], headers: &Head
         .push(("content-length".into(), tamanho.to_string()));
     resp.body = bytes;
     resp.into_response()
+}
+
+/// O `Storage::streamFile` do PHP puro (quem chama conta a view e
+/// decide a queima, como o ramo `doc` do `handleItemRoute`):
+/// arquivo ausente é o 404 `File Not Found` dele.
+fn stream_puro(
+    st: &Estado,
+    nome: &str,
+    mime: &str,
+    display: &str,
+    inline: bool,
+    headers: &HeaderMap,
+) -> Response {
+    let caminho = st.caminho_arquivo(nome);
+    if !caminho.is_file() {
+        return Resp::texto(StatusCode::NOT_FOUND, "File Not Found\n").into_response();
+    }
+    let bytes = std::fs::read(&caminho).unwrap_or_default();
+    servir_stream(bytes, mime, display, inline, headers)
+}
+
+// ---------- documentos Markdown (tipo doc, #79) ----------
+
+/// O Markdown como texto: o PHP trabalha com a string crua dos
+/// bytes; o renderer portado trabalha com `&str` — UTF-8 inválido
+/// entra com perda, como nos demais pontos do porte.
+fn texto_fonte(bytes: &[u8]) -> String {
+    match std::str::from_utf8(bytes) {
+        Ok(s) => s.to_string(),
+        Err(_) => String::from_utf8_lossy(bytes).into_owned(),
+    }
+}
+
+/// O tema gravado no `data` do item (`{"theme":...}`), quando há
+/// um tema textual lá.
+fn tema_gravado(item: &Item) -> Option<String> {
+    let dados = item
+        .data
+        .as_deref()
+        .and_then(|d| proto::json_parse(d.as_bytes()))?;
+    match dados.get("theme") {
+        Some(proto::JsonVal::Str(s)) => Some(s.clone()),
+        _ => None,
+    }
+}
+
+/// As opções do `MarkdownRenderer::render` nos assados a partir de
+/// um item gravado (GET e PATCH do PHP): título do nome original
+/// sem extensão (ou do slug), `original_name` com o fallback
+/// `<slug>.md`, `created_at` do item e o tema dado.
+fn opcoes_do_item(item: &Item, tema: &str) -> markdown::OpcoesMarkdown {
+    let nome = item.original_name.clone().filter(|n| !n.is_empty());
+    markdown::OpcoesMarkdown {
+        titulo: Some(mime::nome_sem_extensao(
+            nome.as_deref().unwrap_or(&item.slug),
+        )),
+        slug: Some(item.slug.clone()),
+        nome_original: Some(nome.unwrap_or_else(|| format!("{}.md", item.slug))),
+        tema_padrao: Some(tema.to_string()),
+        criado_em: Some(item.created_at),
+        ..Default::default()
+    }
+}
+
+/// Assa o `<slug>.html` de um item a partir da fonte gravada (o
+/// `MarkdownRenderer::render` + `file_put_contents` do PHP);
+/// fonte ilegível = sem assado, como o `$rawMd === false` do PHP.
+fn assar_doc(st: &Estado, item: &Item, tema: &str) {
+    let Some(fp) = item.file_path.as_deref().filter(|f| !f.is_empty()) else {
+        return;
+    };
+    let Ok(bytes) = std::fs::read(st.caminho_arquivo(fp)) else {
+        return;
+    };
+    let html = markdown::renderizar_pagina(&texto_fonte(&bytes), &opcoes_do_item(item, tema));
+    let _ = std::fs::write(st.caminho_arquivo(&format!("{}.html", item.slug)), html);
+}
+
+/// Assa o `<slug>.html` a partir de um conteúdo dado (o ramo de
+/// `content` do PATCH do PHP, que renderiza o corpo novo).
+fn assar_doc_conteudo(st: &Estado, item: &Item, tema: &str, conteudo: &str) {
+    let html = markdown::renderizar_pagina(conteudo, &opcoes_do_item(item, tema));
+    let _ = std::fs::write(st.caminho_arquivo(&format!("{}.html", item.slug)), html);
+}
+
+/// `App::compileDocToPdf` do PHP: devolve o caminho do PDF — o
+/// cache válido ou o recém-compilado via Joaju; `None` é a falha
+/// do PHP (sem cache utilizável e compilação recusada).
+fn compilar_doc_pdf(st: &Estado, item: &Item) -> Option<PathBuf> {
+    let fp = item.file_path.as_deref().filter(|f| !f.is_empty())?;
+    let md_caminho = st.caminho_arquivo(fp);
+    let mtime = |p: &std::path::Path| -> Option<i64> {
+        std::fs::metadata(p)
+            .ok()?
+            .modified()
+            .ok()?
+            .duration_since(UNIX_EPOCH)
+            .ok()
+            .map(|d| d.as_secs() as i64)
+    };
+    let md_mtime = mtime(&md_caminho)?;
+    let pdf_caminho = st.caminho_arquivo(&format!("{}.pdf", item.slug));
+    let assets_dir = st.cfg.files_dir.join(format!("{}_assets", item.slug));
+
+    // Os assets do doc, em ordem alfabética (a do `glob` do PHP),
+    // sem dotfiles (o `*` do glob não os casa) e só arquivos.
+    let listar_assets = |dir: &std::path::Path| -> Vec<(String, std::path::PathBuf)> {
+        let mut nomes: Vec<(String, std::path::PathBuf)> = Vec::new();
+        if let Ok(leitura) = std::fs::read_dir(dir) {
+            for entrada in leitura.flatten() {
+                let nome = entrada.file_name().to_string_lossy().into_owned();
+                if nome.starts_with('.') {
+                    continue;
+                }
+                let p = entrada.path();
+                if p.is_file() {
+                    nomes.push((nome, p));
+                }
+            }
+        }
+        nomes.sort_by(|a, b| a.0.cmp(&b.0));
+        nomes
+    };
+
+    // 1. O cache vale se o PDF existe, tem tamanho > 0, o mtime
+    // dele é >= o da fonte e nenhum asset é mais novo que ele.
+    let mut cache_valido = false;
+    if let Ok(pdf_meta) = std::fs::metadata(&pdf_caminho) {
+        if pdf_meta.len() > 0 {
+            if let Some(pdf_mtime) = mtime(&pdf_caminho) {
+                cache_valido = pdf_mtime >= md_mtime;
+                if cache_valido && assets_dir.is_dir() {
+                    for (_, p) in listar_assets(&assets_dir) {
+                        if mtime(&p).map(|am| am > pdf_mtime).unwrap_or(false) {
+                            cache_valido = false;
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if cache_valido {
+        return Some(pdf_caminho);
+    }
+
+    // 2. Compilar via Joaju (`POST <base>/compile`, 60 s, sem
+    // seguir redirects — os padrões do curl do PHP).
+    let md_bytes = std::fs::read(&md_caminho).ok()?;
+    let assets = listar_assets(&assets_dir);
+    let (payload, content_type) = if !assets.is_empty() {
+        let mut entradas: Vec<(String, Vec<u8>)> = vec![("main.md".into(), md_bytes)];
+        for (nome, p) in &assets {
+            let bytes = std::fs::read(p).unwrap_or_default();
+            entradas.push((format!("attachments/{nome}"), bytes.clone()));
+            entradas.push((nome.clone(), bytes));
+        }
+        (montar_zip(&entradas, agora()), "application/zip")
+    } else {
+        // O `json_encode` do PHP falha com UTF-8 inválido e o
+        // payload sai vazio — espelhado aqui.
+        let payload = match String::from_utf8(md_bytes) {
+            Ok(md) => format!("{{\"markdown\":\"{}\"}}", proto::json_escape(&md)).into_bytes(),
+            Err(_) => Vec::new(),
+        };
+        (payload, "application/json")
+    };
+    let config = ureq::Agent::config_builder()
+        .http_status_as_error(false)
+        .max_redirects(0)
+        .timeout_global(Some(std::time::Duration::from_secs(60)))
+        .build();
+    let agente = ureq::Agent::new_with_config(config);
+    let mut resp = agente
+        .post(&format!("{}/compile", st.cfg.joaju_url))
+        .header("Content-Type", content_type)
+        .header("Accept", "application/pdf")
+        .send(payload.as_slice())
+        .ok()?;
+    if resp.status().as_u16() != 200 {
+        return None;
+    }
+    let corpo = resp.body_mut().read_to_vec().ok()?;
+    if corpo.len() > 100 && corpo.starts_with(b"%PDF-") {
+        std::fs::write(&pdf_caminho, &corpo).ok()?;
+        return Some(pdf_caminho);
+    }
+    None
+}
+
+/// Serve o PDF compilado de um item (as rotas `/<slug>/pdf` e
+/// `/<slug>.pdf` do PHP): sem contar view, com os cabeçalhos do
+/// `readfile` do PHP. `None` = a compilação falhou.
+fn servir_pdf(st: &Estado, item: &Item) -> Option<Response> {
+    let caminho = compilar_doc_pdf(st, item)?;
+    let bytes = std::fs::read(&caminho).ok()?;
+    let nome_pdf = match item.original_name.as_deref().filter(|n| !n.is_empty()) {
+        Some(n) => format!("{}.pdf", mime::nome_sem_extensao(n)),
+        None => format!("{}.pdf", item.slug),
+    };
+    let mut r = Resp::nova(StatusCode::OK, "application/pdf", bytes);
+    r.headers.push((
+        "content-disposition".into(),
+        format!("inline; filename=\"{nome_pdf}\""),
+    ));
+    r.headers
+        .push(("content-length".into(), r.body.len().to_string()));
+    r.headers
+        .push(("cache-control".into(), "public, max-age=86400".into()));
+    Some(r.into_response())
 }
 
 // ---------- painel e APIs do dashboard (#78) ----------
@@ -1966,29 +2283,37 @@ fn editar_item_api(
         db.update_item_params(slug, &params);
     }
 
+    // O tema dos assados deste pedido (os três gatilhos do PHP):
+    // o tema do pedido, senão o gravado no item, senão `zine`.
+    let tema_assado = tema
+        .clone()
+        .or_else(|| tema_gravado(&item))
+        .unwrap_or_else(|| "zine".to_string());
+
     let campo_tipo = corpo_api.campo("type");
     let tipo_pedido = if campo_tipo.isset() {
         Some(campo_tipo.texto())
     } else {
         None
     };
-    if let Some(novo_tipo) = &tipo_pedido {
-        if novo_tipo == "file" || novo_tipo == "doc" {
-            db.update_type(slug, novo_tipo);
-            if novo_tipo == "file" {
-                let _ = std::fs::remove_file(st.caminho_arquivo(&format!("{slug}.html")));
-            }
-            // Virar `doc` pede a re-renderização do HTML do PHP
-            // (MarkdownRenderer): é a fatia #79 — aqui o tipo muda e
-            // o conteúdo segue servido do arquivo, como declarado no
-            // laudo do #78.
+    let tipo_valido = matches!(tipo_pedido.as_deref(), Some("file") | Some("doc"));
+    if tipo_valido {
+        let novo_tipo = tipo_pedido.as_deref().unwrap_or_default();
+        db.update_type(slug, novo_tipo);
+        if novo_tipo == "doc" {
+            // Virar doc assa o HTML — e NÃO toca no PDF em
+            // cache (diferença do PHP pros outros gatilhos).
+            assar_doc(st, &item, &tema_assado);
+        } else {
+            let _ = std::fs::remove_file(st.caminho_arquivo(&format!("{slug}.html")));
         }
     } else if (corpo_api.campo("rebake").nao_vazio() || tema.is_some())
         && item.tipo == "doc"
         && file_path.is_some()
     {
-        // O rebake do PHP regeneraria o HTML (#79); o PDF em cache é
-        // descartado como lá.
+        // Rebake pedido (ou troca de tema) em doc: assa de novo e
+        // descarta o PDF em cache, como no PHP.
+        assar_doc(st, &item, &tema_assado);
         let _ = std::fs::remove_file(st.caminho_arquivo(&format!("{slug}.pdf")));
     }
 
@@ -2011,6 +2336,11 @@ fn editar_item_api(
             );
         }
         if item.tipo == "doc" || tipo_pedido.as_deref() == Some("doc") {
+            // Editar o conteúdo de um doc assa a partir do corpo
+            // novo e descarta o PDF em cache. (Vale também no
+            // pedido que virou `file` neste mesmo PATCH: o PHP lê
+            // o tipo gravado antes da troca — quirk dele.)
+            assar_doc_conteudo(st, &item, &tema_assado, &conteudo);
             let _ = std::fs::remove_file(st.caminho_arquivo(&format!("{slug}.pdf")));
         }
     }
@@ -3107,7 +3437,6 @@ fn montar_zip(arquivos: &[(String, Vec<u8>)], agora: i64) -> Vec<u8> {
         central.extend_from_slice(&0u16.to_le_bytes());
         central.extend_from_slice(&0u16.to_le_bytes());
         central.extend_from_slice(&0u16.to_le_bytes());
-        central.extend_from_slice(&0u16.to_le_bytes());
         central.extend_from_slice(&32u32.to_le_bytes());
         central.extend_from_slice(&offset.to_le_bytes());
         central.extend_from_slice(nome_b);
@@ -3268,9 +3597,20 @@ async fn fallback(
                 .push(("content-length".into(), r.body.len().to_string()));
             return r.into_response();
         }
-        if acao == "og" || acao == "og.png" || acao == "embed.js" || acao == "zip" || acao == "pdf"
-        {
-            return nao_portada();
+        if acao == "og" || acao == "og.png" || acao == "embed.js" || acao == "zip" {
+            // Em item doc, o PHP responde o embed.js com o 404
+            // dele (o widget é de gist e de arquivo) e deixa o zip
+            // cair pro GET do doc (o `getGistZip` de doc é nulo).
+            if item.tipo == "doc" && acao == "embed.js" {
+                return Resp::texto(
+                    StatusCode::NOT_FOUND,
+                    "404 Not Found: embed.js só disponível para gists e arquivos.\n",
+                )
+                .into_response();
+            }
+            if !(item.tipo == "doc" && acao == "zip") {
+                return nao_portada();
+            }
         }
         // Asset de documento: /<slug>/.../<arquivo> em <slug>_assets.
         let nome_asset = partes[partes.len() - 1];
@@ -3289,7 +3629,19 @@ async fn fallback(
                 .push(("cache-control".into(), "public, max-age=86400".into()));
             return r.into_response();
         }
-        if item.tipo != "file" {
+        // PDF compilado via Joaju: /<slug>/pdf (depois do asset,
+        // como no PHP; vale pra qualquer item com fonte).
+        if acao == "pdf" {
+            return match servir_pdf(&st, &item) {
+                Some(r) => r,
+                None => Resp::texto_charset(
+                    StatusCode::BAD_GATEWAY,
+                    "Erro ao compilar PDF via Joaju.\n",
+                )
+                .into_response(),
+            };
+        }
+        if item.tipo != "file" && item.tipo != "doc" {
             return nao_portada();
         }
     }
@@ -3379,6 +3731,74 @@ async fn fallback(
                 st.db.increment_views(&slug);
                 return html(StatusCode::OK, pagina_pasta(&item));
             }
+            "doc" => {
+                // Pedido direto de PDF (`/<slug>.pdf`): compila e
+                // serve sem contar view; a falha cai pro fluxo
+                // normal do doc, como no PHP.
+                if primeiro.ends_with(".pdf") {
+                    if let Some(r) = servir_pdf(&st, &item) {
+                        return r;
+                    }
+                }
+                st.db.increment_views(&slug);
+                let views_depois = item.views + 1;
+                let queima = item.is_oneshot
+                    || item
+                        .max_downloads
+                        .map(|max| views_depois >= max)
+                        .unwrap_or(false);
+                if queima {
+                    // O PHP apaga arquivos e item ANTES de servir:
+                    // o stream abaixo responde então o 404 do
+                    // `Storage::streamFile` (quirk provado na
+                    // suíte).
+                    st.apagar_arquivos_item(&item);
+                    st.db.delete_by_slug(&slug);
+                }
+                let aceita = headers
+                    .get(header::ACCEPT)
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or("");
+                let bruto = q.contains_key("raw") || !aceita.contains("text/html");
+                let fp = item.file_path.clone().unwrap_or_default();
+                if bruto {
+                    let nome = item
+                        .original_name
+                        .clone()
+                        .filter(|n| !n.is_empty())
+                        .unwrap_or_else(|| format!("{slug}.md"));
+                    return stream_puro(
+                        &st,
+                        &fp,
+                        "text/plain; charset=UTF-8",
+                        &nome,
+                        true,
+                        &headers,
+                    );
+                }
+                // Rebake só por ausência do assado, com o
+                // `created_at` e o tema gravados no item.
+                let html_nome = format!("{slug}.html");
+                if !st.caminho_arquivo(&html_nome).is_file() {
+                    let tema = match tema_gravado(&item).as_deref() {
+                        Some("acad") => "acad",
+                        _ => "zine",
+                    };
+                    assar_doc(&st, &item, tema);
+                }
+                let display = match item.original_name.as_deref().filter(|n| !n.is_empty()) {
+                    Some(n) => format!("{}.html", mime::nome_sem_extensao(n)),
+                    None => html_nome.clone(),
+                };
+                return stream_puro(
+                    &st,
+                    &html_nome,
+                    "text/html; charset=UTF-8",
+                    &display,
+                    true,
+                    &headers,
+                );
+            }
             "file" => {
                 if item.source != "native" && item.source != "mocambo" {
                     return nao_portada();
@@ -3452,6 +3872,7 @@ mod tests {
             secret_slug_len: 16,
             mocambo_secret: String::new(),
             mocambo_stream_base: String::new(),
+            joaju_url: "http://joaju:3000".to_string(),
         }
     }
 
