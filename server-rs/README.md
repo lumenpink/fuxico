@@ -141,6 +141,32 @@ contrato é, sobre o mesmo banco e a mesma pasta de arquivos:
   (`Storage::getGistZip`, nome de download do `original_name`
   sanitizado) e `/<slug>/embed.js` (`GistRenderer::renderEmbedJs`;
   para `file`, o mesmo widget com o arquivo único).
+  Detalhes do gist lidos do PHP (sub-fatia gist, a última de porte
+  do #79): o rebake do GET é **só por ausência** do `<slug>.html`,
+  como no doc, mas **sem** `default_theme` (o assado de rebake sai
+  sempre `zine`; o tema `acad` só entra no assado da criação, via
+  POST) e com título `original_name ?: slug` e o `created_at`
+  gravado no item. A queima (oneshot/cota) apaga arquivos e item
+  **antes** de servir, como no doc — com a queima, o bruto sai
+  vazio e o HTML sai a página reassada com zero arquivos (quirk do
+  PHP, provado na suíte). `Storage::getGistFiles` usa
+  `RecursiveIteratorIterator` **sem ordenação explícita**: a ordem
+  observável é a ordem de leitura do diretório (recursiva, folhas
+  primeiro), e é ela que manda no "primeiro arquivo" do
+  `/raw`, na ordem dos blocos do bruto multifiles, nas entradas do
+  ZIP e na lista do `embed.js` — o porte replica a ordem, sem
+  "corrigir"; quem ordena é só o `GistRenderer::render` (README
+  primeiro, depois `strcasecmp`), nas abas/panes/opções da página.
+  `storeGistFiles` limpa cada nome (`../` e `..\` removidos,
+  `[^\w\-.\/]` vira `_`, subpastas preservadas). `raw` de nome
+  inexistente e `zip` de gist sem arquivos **caem para o fluxo GET
+  normal** do item (o PHP não retorna ali). O `embed.js` monta a
+  base do `REQUEST_SCHEME`/`Host` do pedido (não do
+  `getBaseUrl`), aceita `?file=`/`?theme=` e responde os 404
+  exatos de tipo não suportado e de nenhum arquivo. O ZIP do gist
+  é o `getGistZip`: o `<slug>.zip` em cache quando existe; senão o
+  `SimpleZip` sobre os arquivos na ordem do iterador, gravado em
+  cache (aqui, o `montar_zip` em STORE, como no ZIP de pasta).
 - Documentos Markdown (tipo `doc`) (**entregue**): upload `POST /` com marca de
   documento (`doc` presente no POST ou na query, `render` em
   {true,1,md,markdown,doc}, `type=doc` ou cabeçalho `Fuxico-Doc`
