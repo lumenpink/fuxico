@@ -1424,3 +1424,602 @@ fn pdf_de_doc_via_joaju_bate_com_o_php() {
     let r_lixo_php = pedido(php, "GET", "/falhapdf/pdf", NAVEGADOR, b"");
     assert_eq!(r_lixo_php.status, 502, "lixo do Joaju é 502 no PHP");
 }
+
+// ---------- sub-fatia gist do #79 ----------
+
+const GIST_ZETA: &[u8] = b"print('zeta <&>')\nsegunda linha\n";
+const GIST_README: &[u8] = b"# Leia-me do gist\n\nTexto com **negrito** e `codigo`.\n";
+const GIST_ALFA: &[u8] = b"alfa puro\nsem newline no fim";
+
+/// Sobe um gist por `POST /` (multipart `files[]`) na ordem dada.
+fn sobe_gist(porta: u16, campos: &[(&str, &str)], arquivos: &[(&str, &[u8])]) -> Resp {
+    let partes: Vec<(&str, &str, &[u8])> = arquivos
+        .iter()
+        .map(|(nome, bytes)| ("files[]", *nome, *bytes))
+        .collect();
+    sobe_upload_multi(porta, campos, &partes, &[])
+}
+
+fn mascaras_json_api(corpo: &str, slug: &str, token: &str) -> String {
+    corpo.replace(slug, "SLUG").replace(token, "TOKEN")
+}
+
+fn campo_json(corpo: &str, campo: &str) -> String {
+    let marca = format!("\"{campo}\": ");
+    let resto = corpo
+        .split(&marca)
+        .nth(1)
+        .unwrap_or_else(|| panic!("campo {campo} no JSON: {corpo}"));
+    if let Some(r) = resto.strip_prefix('"') {
+        r.split('"').next().unwrap_or("").to_string()
+    } else {
+        resto
+            .split([',', '\n'])
+            .next()
+            .unwrap_or("")
+            .trim()
+            .to_string()
+    }
+}
+
+#[test]
+fn fluxos_de_gist_batem_com_o_php() {
+    if !php_disponivel() {
+        eprintln!("php ausente no PATH: teste de paridade ignorado");
+        return;
+    }
+    let dados =
+        std::env::temp_dir().join(format!("fuxico-rs-paridade79-gist-{}", std::process::id()));
+    std::fs::create_dir_all(&dados).unwrap();
+    let (php, rs, _guardas) = sobe_par(&dados);
+
+    // Upload multipart files[] fora de ordem alfabética (zeta,
+    // README, alfa): pelo PHP (slug gistphp) e pelo RS (slug gistrs).
+    let arquivos: Vec<(&str, &[u8])> = vec![
+        ("zeta.py", GIST_ZETA),
+        ("README.md", GIST_README),
+        ("alfa.txt", GIST_ALFA),
+    ];
+    for (porta, slug, quem) in [(php, "gistphp", "PHP"), (rs, "gistrs", "RS")] {
+        let up = sobe_gist(porta, &[("customName", slug)], &arquivos);
+        assert_eq!(up.status, 200, "upload de gist pelo {quem}: {}", up.texto());
+        assert_eq!(
+            up.texto(),
+            format!("http://paridade.local/{slug}\n"),
+            "resposta do upload de gist pelo {quem}"
+        );
+        assert_eq!(
+            up.header("content-type"),
+            "text/plain;charset=UTF-8",
+            "content-type do upload de gist pelo {quem} (o do PHP observado)"
+        );
+        assert!(
+            !up.header("x-token").is_empty(),
+            "x-token presente no upload de gist pelo {quem}"
+        );
+    }
+
+    // O assado da criação, de cada servidor, confere normalizado
+    // (slug e carimbo de data fora).
+    let assado_php = le_arquivo(&dados, "gistphp.html");
+    let assado_rs = le_arquivo(&dados, "gistrs.html");
+    assert_eq!(
+        normaliza(&assado_rs, "gistrs"),
+        normaliza(&assado_php, "gistphp"),
+        "assado da criação do gist byte a byte (normalizado)"
+    );
+    assert!(
+        String::from_utf8_lossy(&assado_php).contains("gist-tab"),
+        "página de gist tem abas"
+    );
+
+    // A página servida nos 4 cruzamentos é o mesmo assado.
+    for (porta, caminho, quem) in [
+        (php, "/gistphp", "PHP lê o próprio"),
+        (rs, "/gistphp", "RS lê o do PHP"),
+        (php, "/gistrs", "PHP lê o do RS"),
+        (rs, "/gistrs", "RS lê o próprio"),
+    ] {
+        let r = pedido(porta, "GET", caminho, NAVEGADOR, b"");
+        assert_eq!(r.status, 200, "{quem}: status da página de gist");
+        let esperado = if caminho == "/gistphp" {
+            &assado_php
+        } else {
+            &assado_rs
+        };
+        assert_eq!(&r.body, esperado, "{quem}: página de gist byte a byte");
+        assert_eq!(
+            r.header("content-type"),
+            "text/html; charset=UTF-8",
+            "{quem}: content-type da página de gist"
+        );
+    }
+
+    // Bruto multifiles (curl): blocos === File: na ordem do iterador
+    // do PHP (sem ordenação), idênticos nos dois servidores.
+    for slug in ["gistphp", "gistrs"] {
+        let b_rs = pedido(rs, "GET", &format!("/{slug}"), &[CURL], b"");
+        let b_php = pedido(php, "GET", &format!("/{slug}"), &[CURL], b"");
+        assert_eq!(b_rs.status, 200, "bruto de {slug} no RS");
+        assert_eq!(
+            b_rs.body, b_php.body,
+            "bruto multifiles de {slug} byte a byte"
+        );
+        assert_eq!(
+            b_rs.header("content-type"),
+            "text/plain; charset=UTF-8",
+            "content-type do bruto de {slug}"
+        );
+        assert!(
+            b_rs.texto().contains("=== File: "),
+            "bruto multifiles de {slug} tem blocos"
+        );
+    }
+    // ?raw força o bruto mesmo com Accept de navegador.
+    let q_rs = pedido(rs, "GET", "/gistphp?raw", NAVEGADOR, b"");
+    let q_php = pedido(php, "GET", "/gistphp?raw", NAVEGADOR, b"");
+    assert_eq!(q_rs.body, q_php.body, "?raw de gist byte a byte");
+
+    // Sub-rotas raw: primeiro arquivo (ordem do iterador) e por nome.
+    for slug in ["gistphp", "gistrs"] {
+        for sub in ["raw", "r"] {
+            let a = pedido(rs, "GET", &format!("/{slug}/{sub}"), &[CURL], b"");
+            let b = pedido(php, "GET", &format!("/{slug}/{sub}"), &[CURL], b"");
+            assert_eq!(a.status, b.status, "/{slug}/{sub}: status");
+            assert_eq!(
+                a.body, b.body,
+                "/{slug}/{sub}: primeiro arquivo byte a byte"
+            );
+            assert_eq!(
+                a.header("content-type"),
+                b.header("content-type"),
+                "/{slug}/{sub}: content-type"
+            );
+        }
+        for (nome, ct) in [
+            ("zeta.py", "text/plain; charset=UTF-8"),
+            ("README.md", "text/markdown; charset=UTF-8"),
+            ("alfa.txt", "text/plain; charset=UTF-8"),
+        ] {
+            let a = pedido(rs, "GET", &format!("/{slug}/raw/{nome}"), &[CURL], b"");
+            let b = pedido(php, "GET", &format!("/{slug}/raw/{nome}"), &[CURL], b"");
+            assert_eq!(a.status, 200, "/{slug}/raw/{nome} no RS");
+            assert_eq!(a.body, b.body, "/{slug}/raw/{nome} byte a byte");
+            assert_eq!(a.header("content-type"), ct, "/{slug}/raw/{nome}: mime");
+        }
+    }
+
+    // raw de nome inexistente cai pro fluxo GET normal do gist:
+    // com Accept de navegador serve a página; com curl, o bruto.
+    let cai_pagina_rs = pedido(rs, "GET", "/gistphp/raw/naoexiste.txt", NAVEGADOR, b"");
+    let cai_pagina_php = pedido(php, "GET", "/gistphp/raw/naoexiste.txt", NAVEGADOR, b"");
+    assert_eq!(cai_pagina_rs.status, 200, "raw inexistente: página no RS");
+    assert_eq!(
+        cai_pagina_rs.body, cai_pagina_php.body,
+        "raw inexistente: página igual"
+    );
+    let cai_bruto_rs = pedido(rs, "GET", "/gistphp/raw/naoexiste.txt", &[CURL], b"");
+    let cai_bruto_php = pedido(php, "GET", "/gistphp/raw/naoexiste.txt", &[CURL], b"");
+    assert_eq!(
+        cai_bruto_rs.body, cai_bruto_php.body,
+        "raw inexistente: bruto igual"
+    );
+
+    // ZIP: entradas e conteúdos via python (leitor estrito), na
+    // ordem do iterador; cabeçalhos iguais; segunda vinda usa cache.
+    for slug in ["gistphp", "gistrs"] {
+        let z_rs = pedido(rs, "GET", &format!("/{slug}/zip"), &[CURL], b"");
+        let z_php = pedido(php, "GET", &format!("/{slug}/zip"), &[CURL], b"");
+        assert_eq!(z_rs.status, 200, "zip de {slug} no RS");
+        assert_eq!(z_php.status, 200, "zip de {slug} no PHP");
+        assert_eq!(
+            z_rs.header("content-type"),
+            "application/zip",
+            "zip de {slug}: content-type"
+        );
+        assert_eq!(
+            z_rs.header("content-disposition"),
+            z_php.header("content-disposition"),
+            "zip de {slug}: nome de download"
+        );
+        assert_eq!(
+            despeja_zip(&z_rs.body, &format!("rs-{slug}")),
+            despeja_zip(&z_php.body, &format!("php-{slug}")),
+            "zip de {slug}: entradas e conteúdos"
+        );
+        let z2 = pedido(rs, "GET", &format!("/{slug}/zip"), &[CURL], b"");
+        assert_eq!(
+            despeja_zip(&z2.body, &format!("rs2-{slug}")),
+            despeja_zip(&z_php.body, &format!("php2-{slug}")),
+            "zip de {slug} em cache: entradas e conteúdos"
+        );
+    }
+
+    // embed.js: byte a byte nos cruzamentos, com filtro e tema.
+    for slug in ["gistphp", "gistrs"] {
+        for consulta in ["", "?file=alfa.txt", "?theme=acad", "?file=inexistente.txt"] {
+            let e_rs = pedido(
+                rs,
+                "GET",
+                &format!("/{slug}/embed.js{consulta}"),
+                &[CURL],
+                b"",
+            );
+            let e_php = pedido(
+                php,
+                "GET",
+                &format!("/{slug}/embed.js{consulta}"),
+                &[CURL],
+                b"",
+            );
+            assert_eq!(e_rs.status, 200, "embed.js de {slug}{consulta} no RS");
+            assert_eq!(
+                e_rs.body, e_php.body,
+                "embed.js de {slug}{consulta} byte a byte"
+            );
+            assert_eq!(
+                e_rs.header("content-type"),
+                "application/javascript; charset=UTF-8",
+                "embed.js de {slug}: content-type"
+            );
+            assert_eq!(
+                e_rs.header("cache-control"),
+                "public, max-age=300",
+                "embed.js de {slug}: cache"
+            );
+        }
+    }
+
+    // Rebake só por ausência, sem tema (sempre zine), determinístico
+    // pelo created_at gravado: apaga o assado e compara o reassado
+    // de cada servidor sobre o item do outro.
+    for slug in ["gistphp", "gistrs"] {
+        std::fs::remove_file(dados.join("files").join(format!("{slug}.html"))).unwrap();
+        let re_php = pedido(php, "GET", &format!("/{slug}"), NAVEGADOR, b"");
+        assert_eq!(re_php.status, 200, "rebake de {slug} no PHP");
+        std::fs::remove_file(dados.join("files").join(format!("{slug}.html"))).unwrap();
+        let re_rs = pedido(rs, "GET", &format!("/{slug}"), NAVEGADOR, b"");
+        assert_eq!(re_rs.status, 200, "rebake de {slug} no RS");
+        assert_eq!(re_rs.body, re_php.body, "rebake de {slug} byte a byte");
+        assert!(
+            re_rs.texto().contains("data-theme=\"zine\""),
+            "rebake de {slug} sem tema: zine"
+        );
+    }
+
+    // Erro de upload: type=gist sem arquivo nenhum.
+    for (porta, quem) in [(php, "PHP"), (rs, "RS")] {
+        let erro = sobe_upload(porta, &[("type", "gist")], None, &[]);
+        assert_eq!(erro.status, 400, "gist sem arquivos no {quem}");
+        assert_eq!(
+            erro.texto(),
+            "Error: No files provided for Gist.\n",
+            "erro de gist sem arquivos no {quem}"
+        );
+    }
+
+    // Gist de arquivo único pelo campo file + type=gist: o bruto
+    // sai puro, sem cabeçalho de bloco.
+    for (porta, slug, quem) in [(php, "gistunico", "PHP"), (rs, "gistso", "RS")] {
+        let up = sobe_upload(
+            porta,
+            &[("customName", slug), ("type", "gist")],
+            Some(("file", "solo.txt", b"conteudo solo\n")),
+            &[],
+        );
+        assert_eq!(
+            up.status,
+            200,
+            "gist de arquivo único pelo {quem}: {}",
+            up.texto()
+        );
+    }
+    for slug in ["gistunico", "gistso"] {
+        let b_rs = pedido(rs, "GET", &format!("/{slug}"), &[CURL], b"");
+        let b_php = pedido(php, "GET", &format!("/{slug}"), &[CURL], b"");
+        assert_eq!(
+            b_rs.body,
+            b"conteudo solo\n".as_slice(),
+            "bruto de {slug}: conteúdo puro"
+        );
+        assert_eq!(b_rs.body, b_php.body, "bruto de {slug} byte a byte");
+        let r_rs = pedido(rs, "GET", &format!("/{slug}/raw"), &[CURL], b"");
+        let r_php = pedido(php, "GET", &format!("/{slug}/raw"), &[CURL], b"");
+        assert_eq!(r_rs.body, r_php.body, "raw de {slug} byte a byte");
+    }
+
+    // Oneshot: a queima apaga antes de servir — o bruto sai vazio
+    // e o item some; noutro item, o HTML sai a página reassada com
+    // zero arquivos (quirk do PHP).
+    for (porta, slug) in [(php, "gistburn"), (rs, "gistqueima")] {
+        let up = sobe_gist(porta, &[("customName", slug), ("oneshot", "1")], &arquivos);
+        assert_eq!(up.status, 200, "upload oneshot de {slug}");
+    }
+    let burn_rs = pedido(rs, "GET", "/gistburn", &[CURL], b"");
+    let burn_php = pedido(php, "GET", "/gistqueima", &[CURL], b"");
+    assert_eq!(burn_rs.status, 200, "bruto oneshot no RS");
+    assert_eq!(
+        burn_rs.body, burn_php.body,
+        "bruto oneshot: vazio dos dois lados"
+    );
+    assert!(
+        burn_rs.body.is_empty(),
+        "bruto oneshot queima antes de servir"
+    );
+    for (porta, slug) in [(php, "gistburn2"), (rs, "gistqueima2")] {
+        let up = sobe_gist(porta, &[("customName", slug), ("oneshot", "1")], &arquivos);
+        assert_eq!(up.status, 200, "upload oneshot html de {slug}");
+    }
+    let h_rs = pedido(rs, "GET", "/gistburn2", NAVEGADOR, b"");
+    let h_php = pedido(php, "GET", "/gistqueima2", NAVEGADOR, b"");
+    assert_eq!(h_rs.status, 200, "html oneshot no RS");
+    assert!(
+        h_rs.texto().contains("0 arquivos"),
+        "html oneshot: página reassada vazia no RS"
+    );
+    assert_eq!(
+        normaliza(&h_rs.body, "gistburn2"),
+        normaliza(&h_php.body, "gistqueima2"),
+        "html oneshot: página vazia byte a byte (normalizada)"
+    );
+    let depois = pedido(rs, "GET", "/gistburn2", NAVEGADOR, b"");
+    assert_eq!(depois.status, 404, "item oneshot some depois da queima");
+}
+
+#[test]
+fn api_de_gist_bate_com_o_php() {
+    if !php_disponivel() {
+        eprintln!("php ausente no PATH: teste de paridade ignorado");
+        return;
+    }
+    let dados = std::env::temp_dir().join(format!(
+        "fuxico-rs-paridade79-gistapi-{}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&dados).unwrap();
+    let (php, rs, _guardas) = sobe_par(&dados);
+
+    // Sem ficha em instância privada: o 401 é o do portão da API.
+    for (porta, quem) in [(php, "PHP"), (rs, "RS")] {
+        let sem = pedido(
+            porta,
+            "POST",
+            "/api/gist",
+            &[("Content-Type", "application/json")],
+            br#"{"files":{"a.txt":"x"}}"#,
+        );
+        assert_eq!(sem.status, 401, "api/gist sem ficha no {quem}");
+        assert_eq!(
+            sem.texto(),
+            "{\"error\":\"Unauthorized\",\"message\":\"Ficha ou token de acesso inv\\u00e1lido ou ausente. Esta rota requer autentica\\u00e7\\u00e3o.\"}",
+            "401 da api/gist no {quem}"
+        );
+    }
+
+    // Erros JSON: sem files, files vazio, multipart sem arquivos.
+    for (porta, quem) in [(php, "PHP"), (rs, "RS")] {
+        for corpo in [r#"{}"#, r#"{"files":{}}"#, r#"{"files":[]}"#] {
+            let e = pedido(
+                porta,
+                "POST",
+                "/api/gist",
+                &[AUTH, ("Content-Type", "application/json")],
+                corpo.as_bytes(),
+            );
+            assert_eq!(e.status, 400, "api/gist {corpo} no {quem}");
+            assert_eq!(
+                e.texto(),
+                "{\"error\":\"Missing or invalid \\\"files\\\" object.\"}",
+                "erro de files no {quem}"
+            );
+            assert_eq!(
+                e.header("content-type"),
+                "application/json",
+                "erro de files no {quem}: content-type"
+            );
+        }
+        let (ct, corpo) = multipart_multi(&[("title", "vazio")], &[]);
+        let e = pedido(
+            porta,
+            "POST",
+            "/api/gist",
+            &[AUTH, ("Content-Type", ct.as_str())],
+            &corpo,
+        );
+        assert_eq!(e.status, 400, "api/gist multipart vazio no {quem}");
+        assert_eq!(
+            e.texto(),
+            "{\"error\":\"No files provided for Gist.\"}",
+            "erro multipart vazio no {quem}"
+        );
+    }
+
+    // Criação JSON pelos dois servidores: resposta pretty com slug e
+    // token mascarados confere byte a byte; arquivos em subpasta.
+    let corpo_json = "{\"title\":\"Gist da API\",\"theme\":\"acad\",\"files\":{\"b.txt\":\"bee\\n\",\"a.md\":\"# A\\n\\ncorpo a\\n\",\"pasta/inner.txt\":\"dentro\\n\"}}";
+    let mut slugs = Vec::new();
+    for (porta, quem) in [(php, "PHP"), (rs, "RS")] {
+        let c = pedido(
+            porta,
+            "POST",
+            "/api/gist",
+            &[AUTH, ("Content-Type", "application/json")],
+            corpo_json.as_bytes(),
+        );
+        assert_eq!(c.status, 200, "api/gist JSON no {quem}: {}", c.texto());
+        assert_eq!(
+            c.header("content-type"),
+            "application/json",
+            "api/gist JSON no {quem}: content-type"
+        );
+        assert!(
+            !c.header("x-token").is_empty(),
+            "api/gist JSON no {quem}: x-token"
+        );
+        let slug = campo_json(&c.texto(), "slug");
+        let token = campo_json(&c.texto(), "x_token");
+        slugs.push((slug, c.texto(), token));
+    }
+    let (slug_php, resp_php, tok_php) = &slugs[0];
+    let (slug_rs, resp_rs, tok_rs) = &slugs[1];
+    assert_eq!(
+        mascaras_json_api(resp_rs, slug_rs, tok_rs),
+        mascaras_json_api(resp_php, slug_php, tok_php),
+        "resposta JSON da api/gist byte a byte (slug/token mascarados)"
+    );
+
+    // Os itens criados pela API leem igual nos dois servidores:
+    // página (assado acad da criação), raw em subpasta e zip.
+    for slug in [slug_php, slug_rs] {
+        let p_rs = pedido(rs, "GET", &format!("/{slug}"), NAVEGADOR, b"");
+        let p_php = pedido(php, "GET", &format!("/{slug}"), NAVEGADOR, b"");
+        assert_eq!(
+            p_rs.body, p_php.body,
+            "página do gist da API {slug} byte a byte"
+        );
+        assert!(
+            p_rs.texto().contains("data-theme=\"acad\""),
+            "gist da API {slug}: tema acad no assado da criação"
+        );
+        let inner_rs = pedido(
+            rs,
+            "GET",
+            &format!("/{slug}/raw/pasta/inner.txt"),
+            &[CURL],
+            b"",
+        );
+        let inner_php = pedido(
+            php,
+            "GET",
+            &format!("/{slug}/raw/pasta/inner.txt"),
+            &[CURL],
+            b"",
+        );
+        assert_eq!(
+            inner_rs.body,
+            b"dentro\n".as_slice(),
+            "raw em subpasta de {slug}"
+        );
+        assert_eq!(
+            inner_rs.body, inner_php.body,
+            "raw em subpasta de {slug} byte a byte"
+        );
+        let z_rs = pedido(rs, "GET", &format!("/{slug}/zip"), &[CURL], b"");
+        let z_php = pedido(php, "GET", &format!("/{slug}/zip"), &[CURL], b"");
+        assert_eq!(
+            z_rs.header("content-disposition"),
+            "attachment; filename=\"Gist_da_API.zip\"",
+            "zip do gist da API {slug}: nome do original_name"
+        );
+        assert_eq!(
+            despeja_zip(&z_rs.body, &format!("apirs-{slug}")),
+            despeja_zip(&z_php.body, &format!("apiphp-{slug}")),
+            "zip do gist da API {slug}: entradas e conteúdos"
+        );
+        // Rebake do gist da API: sem tema no GET (zine), byte a byte.
+        std::fs::remove_file(dados.join("files").join(format!("{slug}.html"))).unwrap();
+        let re_php = pedido(php, "GET", &format!("/{slug}"), NAVEGADOR, b"");
+        std::fs::remove_file(dados.join("files").join(format!("{slug}.html"))).unwrap();
+        let re_rs = pedido(rs, "GET", &format!("/{slug}"), NAVEGADOR, b"");
+        assert_eq!(
+            re_rs.body, re_php.body,
+            "rebake do gist da API {slug} byte a byte"
+        );
+        assert!(
+            re_rs.texto().contains("data-theme=\"zine\""),
+            "rebake do gist da API {slug}: zine"
+        );
+    }
+
+    // Criação multipart pela API (sem Accept JSON): resposta texto
+    // com a URL; a página lê igual nos dois servidores.
+    let mut slugs_mp = Vec::new();
+    for (porta, quem) in [(php, "PHP"), (rs, "RS")] {
+        let (ct, corpo) = multipart_multi(
+            &[("title", "Gist Multipart")],
+            &[
+                ("files[]", "um.txt", b"um\n"),
+                ("files[]", "dois.txt", b"dois\n"),
+            ],
+        );
+        let c = pedido(
+            porta,
+            "POST",
+            "/api/gist",
+            &[AUTH, ("Content-Type", ct.as_str())],
+            &corpo,
+        );
+        assert_eq!(c.status, 200, "api/gist multipart no {quem}: {}", c.texto());
+        assert_eq!(
+            c.header("content-type"),
+            "text/plain;charset=UTF-8",
+            "api/gist multipart no {quem}: content-type texto (o do PHP observado)"
+        );
+        let url = c.texto();
+        let slug = url.trim_end().rsplit('/').next().unwrap_or("").to_string();
+        assert!(
+            !slug.is_empty(),
+            "api/gist multipart no {quem}: slug na URL"
+        );
+        slugs_mp.push(slug);
+    }
+    for slug in &slugs_mp {
+        let p_rs = pedido(rs, "GET", &format!("/{slug}"), NAVEGADOR, b"");
+        let p_php = pedido(php, "GET", &format!("/{slug}"), NAVEGADOR, b"");
+        assert_eq!(
+            p_rs.body, p_php.body,
+            "página do gist multipart da API byte a byte"
+        );
+    }
+
+    // Oneshot pela API JSON: o primeiro GET queima (página vazia),
+    // o segundo é 404 — cruzando quem cria e quem queima.
+    for (cria, queima_porta, quem) in [
+        (php, rs, "PHP cria, RS queima"),
+        (rs, php, "RS cria, PHP queima"),
+    ] {
+        let c = pedido(
+            cria,
+            "POST",
+            "/api/gist",
+            &[AUTH, ("Content-Type", "application/json")],
+            br#"{"oneshot":true,"files":{"x.txt":"x\n"}}"#,
+        );
+        assert_eq!(c.status, 200, "api/gist oneshot ({quem}): {}", c.texto());
+        let slug = campo_json(&c.texto(), "slug");
+        let q = pedido(queima_porta, "GET", &format!("/{slug}"), NAVEGADOR, b"");
+        assert_eq!(q.status, 200, "queima oneshot ({quem})");
+        assert!(
+            q.texto().contains("0 arquivos"),
+            "queima oneshot ({quem}): página vazia"
+        );
+        let depois = pedido(queima_porta, "GET", &format!("/{slug}"), NAVEGADOR, b"");
+        assert_eq!(depois.status, 404, "oneshot some ({quem})");
+    }
+
+    // embed.js de item file: o PHP chama um método inexistente do
+    // Storage (fatal) — o RS responde o mesmo status e corpo,
+    // seja ele qual for (divergência do PHP, declarada no README).
+    let up = sobe_upload(
+        php,
+        &[("customName", "arquivoembed.txt")],
+        Some(("file", "arquivo.txt", b"conteudo do arquivo\n")),
+        &[],
+    );
+    assert_eq!(
+        up.status,
+        200,
+        "upload do arquivo pro embed: {}",
+        up.texto()
+    );
+    let e_rs = pedido(rs, "GET", "/arquivoembed/embed.js", &[CURL], b"");
+    let e_php = pedido(php, "GET", "/arquivoembed/embed.js", &[CURL], b"");
+    assert_eq!(
+        e_rs.status, e_php.status,
+        "embed.js de file: status igual ao do PHP"
+    );
+    assert_eq!(
+        e_rs.body, e_php.body,
+        "embed.js de file: corpo igual ao do PHP"
+    );
+}

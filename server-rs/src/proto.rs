@@ -664,6 +664,38 @@ pub fn numero_format_2(v: f64) -> String {
     format!("{sinal}{agrupado}.{dec}")
 }
 
+/// `number_format($v, 1)` do PHP: vírgula nos milhares, ponto
+/// decimal — o mesmo algoritmo do `numero_format_2` com uma casa
+/// (tamanhos em KB das páginas de gist).
+pub fn numero_format_1(v: f64) -> String {
+    let bruto = format!("{:.10}", v.abs());
+    let (inteiro_bruto, dec_bruto) = bruto.split_once('.').unwrap_or(("0", "0000000000"));
+    let mut inteiro: i64 = inteiro_bruto.parse().unwrap_or(0);
+    let dec = dec_bruto.as_bytes();
+    let mut decimos = (dec[0] - b'0') as i64;
+    if dec[1] >= b'5' {
+        decimos += 1;
+    }
+    if decimos >= 10 {
+        decimos -= 10;
+        inteiro += 1;
+    }
+    let sinal = if v < 0.0 && (inteiro != 0 || decimos != 0) {
+        "-"
+    } else {
+        ""
+    };
+    let digitos = inteiro.to_string();
+    let mut agrupado = String::new();
+    for (i, c) in digitos.chars().enumerate() {
+        if i > 0 && (digitos.len() - i).is_multiple_of(3) {
+            agrupado.push(',');
+        }
+        agrupado.push(c);
+    }
+    format!("{sinal}{agrupado}.{decimos}")
+}
+
 /// CRC-32 (IEEE) do `crc32()` do PHP, para o ZIP do `SimpleZip`.
 pub fn crc32(dados: &[u8]) -> u32 {
     let mut tabela = [0u32; 256];

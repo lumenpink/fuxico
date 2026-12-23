@@ -9,12 +9,13 @@
 //! gestão 0x0/rustypaste e `/list` autenticada (#77), painel e APIs do
 //! dashboard com a integração Mocambo (#78) e o ponto tipado do render
 //! de planilhas sobre a biblioteca joaju-planilhas (#80, em
-//! [`render`]). Do #79 já pousaram a página de planilha, o renderer
-//! Markdown ([`markdown`]) e os fluxos de documento/zine; falta o
-//! gist, e Git HTTP é o #81 — essas rotas respondem 501 até a sua
-//! fatia chegar.
+//! [`render`]). Do #79 pousaram a página de planilha, o renderer
+//! Markdown ([`markdown`]), os fluxos de documento/zine e os fluxos
+//! de gist ([`gist`]); Git HTTP é o #81 — essa rota responde 501 até
+//! a sua fatia chegar.
 
 pub mod db;
+pub mod gist;
 pub mod markdown;
 pub mod mime;
 pub mod proto;
@@ -627,10 +628,25 @@ async fn upload(
 
     let x_token = hex_aleatorio(16);
 
-    // Gist multi-arquivo é a fatia #79.
-    let eh_gist = form.tem_parte("files") || form.get("type") == Some("gist");
+    // 0. Gist multi-arquivo (#79): `files[]`/`files` no multipart
+    // ou `type=gist`, como o `handleGistUpload` do PHP.
+    let eh_gist = form
+        .partes
+        .iter()
+        .any(|p| (p.name == "files" || p.name == "files[]") && p.filename.is_some())
+        || form.get("type") == Some("gist");
     if eh_gist {
-        return nao_portada();
+        return upload_gist(
+            st,
+            &form,
+            &slug,
+            &x_token,
+            oneshot,
+            expires_at,
+            &custom_name,
+            user_id.as_deref(),
+            headers,
+        );
     }
 
     // 1. Arquivo: campo `file` ou o campo `oneshot` do rustypaste.
@@ -823,6 +839,566 @@ async fn upload(
         StatusCode::BAD_REQUEST,
         "Bad Request: No file or URL provided.\n",
     )
+    .into_response()
+}
+
+/// O `basename` do PHP em Linux: sem barras finais, o trecho
+/// depois da última `/`.
+fn nome_base(caminho: &str) -> &str {
+    let sem_barra = caminho.trim_end_matches('/');
+    sem_barra.rsplit('/').next().unwrap_or(sem_barra)
+}
+
+/// Insere num mapa ordenado com a semântica do array associativo
+/// do PHP: chave repetida troca o valor e mantém a posição.
+fn mapa_inserir(mapa: &mut Vec<(String, Vec<u8>)>, nome: String, conteudo: Vec<u8>) {
+    if let Some(par) = mapa.iter_mut().find(|(n, _)| *n == nome) {
+        par.1 = conteudo;
+    } else {
+        mapa.push((nome, conteudo));
+    }
+}
+
+/// Os arquivos de um gist a partir do formulário, como o
+/// `handleGistUpload`/`handleGistApi` do PHP coletam de
+/// `$_FILES`: as partes `files[]`/`files` pelo nome base; sem
+/// nenhuma, o campo `file` único pelo nome cru.
+fn coletar_arquivos_gist(form: &Formulario) -> Vec<(String, Vec<u8>)> {
+    let mut arquivos: Vec<(String, Vec<u8>)> = Vec::new();
+    let tem_files = form
+        .partes
+        .iter()
+        .any(|p| (p.name == "files" || p.name == "files[]") && p.filename.is_some());
+    if tem_files {
+        for parte in &form.partes {
+            if !(parte.name == "files" || parte.name == "files[]") {
+                continue;
+            }
+            let Some(nome) = parte.filename.as_deref() else {
+                continue;
+            };
+            if nome.is_empty() {
+                continue;
+            }
+            mapa_inserir(
+                &mut arquivos,
+                nome_base(nome).to_string(),
+                parte.data.clone(),
+            );
+        }
+    } else if let Some(parte) = form.arquivo("file") {
+        let nome = parte.filename.clone().unwrap_or_default();
+        mapa_inserir(&mut arquivos, nome, parte.data.clone());
+    }
+    arquivos
+}
+
+/// A limpeza de nome do `Storage::storeGistFiles`: remove `../` e
+/// `..\`, apara barras/backslashes à esquerda e troca cada byte
+/// fora de `[\w\-.\/]` por `_` (sem `/u`: byte a byte).
+fn limpar_nome_gist(nome: &str) -> String {
+    let sem_travessia = nome.replace("../", "").replace("..\\", "");
+    let aparado = sem_travessia.trim_start_matches(['/', '\\']);
+    let limpo: Vec<u8> = aparado
+        .bytes()
+        .map(|b| {
+            if b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.' | b'/') {
+                b
+            } else {
+                b'_'
+            }
+        })
+        .collect();
+    let s = String::from_utf8_lossy(&limpo).into_owned();
+    if s.is_empty() {
+        "file".to_string()
+    } else {
+        s
+    }
+}
+
+/// `Storage::storeGistFiles`: grava cada arquivo em
+/// `files/<slug>_gist/<nome limpo>`, criando subpastas.
+fn gravar_arquivos_gist(st: &Estado, slug: &str, arquivos: &[(String, Vec<u8>)]) {
+    let dir = st.cfg.files_dir.join(format!("{slug}_gist"));
+    let _ = std::fs::create_dir_all(&dir);
+    for (nome, conteudo) in arquivos {
+        let limpo = limpar_nome_gist(nome);
+        let caminho = dir.join(&limpo);
+        if let Some(pai) = caminho.parent() {
+            let _ = std::fs::create_dir_all(pai);
+        }
+        let _ = std::fs::write(&caminho, conteudo);
+    }
+}
+
+/// `Storage::getGistFiles`: a varredura recursiva do
+/// `RecursiveIteratorIterator` **sem ordenação explícita** — a
+/// ordem é a da leitura do diretório (folhas na ordem em que
+/// aparecem, descendo em subpastas ao encontrá-las), que manda no
+/// "primeiro arquivo" do raw, nos blocos do bruto, nas entradas
+/// do ZIP e na lista do embed.js.
+fn ler_arquivos_gist(st: &Estado, slug: &str) -> Vec<(String, Vec<u8>)> {
+    fn varrer(dir: &std::path::Path, prefixo: &str, saida: &mut Vec<(String, Vec<u8>)>) {
+        let Ok(leitura) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for entrada in leitura.flatten() {
+            let caminho = entrada.path();
+            let nome = entrada.file_name().to_string_lossy().into_owned();
+            let relativo = if prefixo.is_empty() {
+                nome
+            } else {
+                format!("{prefixo}/{nome}")
+            };
+            if caminho.is_dir() {
+                varrer(&caminho, &relativo, saida);
+            } else if caminho.is_file() {
+                if let Ok(bytes) = std::fs::read(&caminho) {
+                    saida.push((relativo, bytes));
+                }
+            }
+        }
+    }
+    let mut saida = Vec::new();
+    let dir = st.cfg.files_dir.join(format!("{slug}_gist"));
+    if dir.is_dir() {
+        varrer(&dir, "", &mut saida);
+    }
+    saida
+}
+
+/// `Storage::getGistFile`: um arquivo do gist pelo nome relativo
+/// (só a remoção de `../`/`..\` e o aparo à esquerda, sem a troca
+/// de caracteres do `storeGistFiles`).
+fn ler_arquivo_gist(st: &Estado, slug: &str, nome: &str) -> Option<Vec<u8>> {
+    let limpo = nome
+        .replace("../", "")
+        .replace("..\\", "")
+        .trim_start_matches(['/', '\\'])
+        .to_string();
+    let caminho = st.cfg.files_dir.join(format!("{slug}_gist")).join(limpo);
+    if caminho.is_file() {
+        std::fs::read(&caminho).ok()
+    } else {
+        None
+    }
+}
+
+/// A rota `/<slug>/embed.js` de um gist: o widget do
+/// `GistRenderer::renderEmbedJs` sobre os arquivos em disco, com
+/// a base do esquema/Host do pedido (o PHP usa `REQUEST_SCHEME` e
+/// `HTTP_HOST` crus aqui, não o `getBaseUrl`) e os filtros
+/// `?file=`/`?theme=` aparados.
+fn embed_gist(
+    st: &Estado,
+    item: &Item,
+    query: &HashMap<String, String>,
+    headers: &HeaderMap,
+) -> Response {
+    let arquivos = ler_arquivos_gist(st, &item.slug);
+    if arquivos.is_empty() {
+        return Resp::texto(
+            StatusCode::NOT_FOUND,
+            "404 Not Found: Nenhum arquivo encontrado.\n",
+        )
+        .into_response();
+    }
+    // O PHP lê `$_SERVER['REQUEST_SCHEME'] ?? 'https'`: sem a
+    // variável (o caso do `php -S` e de SAPIs que não a preenchem),
+    // a base do embed sai `https` — quirk provado na suíte. O
+    // `X-Forwarded-Proto` do pedido é o sinal equivalente aqui.
+    let esquema = headers
+        .get("x-forwarded-proto")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("https");
+    let host = headers
+        .get(header::HOST)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("localhost");
+    let base = format!("{esquema}://{host}");
+    let js = gist::renderizar_embed_js(
+        &arquivos,
+        &gist::OpcoesEmbed {
+            slug: Some(item.slug.clone()),
+            base_url: Some(base.clone()),
+            tema: query.get("theme").map(|t| t.trim().to_string()),
+            arquivo: query.get("file").map(|f| f.trim().to_string()),
+            gist_url: Some(format!("{base}/{}", item.slug)),
+        },
+    );
+    Resp::nova(
+        StatusCode::OK,
+        "application/javascript; charset=UTF-8",
+        js.into_bytes(),
+    )
+    .com_header("cache-control", "public, max-age=300")
+    .into_response()
+}
+
+/// `Storage::getGistZip`: o `<slug>.zip` em cache quando existe;
+/// senão o ZIP (aqui o `montar_zip` em STORE, como no ZIP de
+/// pasta) sobre os arquivos na ordem do iterador, gravado em
+/// cache. Sem arquivos, `None` — e a rota cai pro GET normal.
+fn zip_gist(st: &Estado, slug: &str) -> Option<Vec<u8>> {
+    let caminho = st.caminho_arquivo(&format!("{slug}.zip"));
+    if caminho.is_file() {
+        return std::fs::read(&caminho).ok();
+    }
+    let arquivos = ler_arquivos_gist(st, slug);
+    if arquivos.is_empty() {
+        return None;
+    }
+    let zip = montar_zip(&arquivos, agora());
+    let _ = std::fs::write(&caminho, &zip);
+    Some(zip)
+}
+
+/// Assa o `<slug>.html` de um gist a partir dos arquivos dados
+/// (o `GistRenderer::render` + `file_put_contents` do PHP).
+#[allow(clippy::too_many_arguments)]
+fn assar_gist(
+    st: &Estado,
+    slug: &str,
+    arquivos: &[(String, Vec<u8>)],
+    titulo: &str,
+    tema: Option<&str>,
+    criado_em: i64,
+    base: &str,
+) {
+    let html = gist::renderizar_pagina(
+        arquivos,
+        &gist::OpcoesGist {
+            titulo: Some(titulo.to_string()),
+            slug: Some(slug.to_string()),
+            tema_padrao: tema.map(|t| t.to_string()),
+            criado_em: Some(criado_em),
+            base_url: Some(base.to_string()),
+        },
+    );
+    let _ = std::fs::write(st.caminho_arquivo(&format!("{slug}.html")), html);
+}
+
+/// O rebake do GET de gist: reassar a partir dos arquivos em
+/// disco, com o título `original_name ?: slug`, o `created_at`
+/// gravado e **sem** `default_theme` (o reassado sai `zine`).
+fn reassar_gist(st: &Estado, item: &Item, headers: &HeaderMap) {
+    let arquivos = ler_arquivos_gist(st, &item.slug);
+    let titulo = item
+        .original_name
+        .clone()
+        .filter(|n| !n.is_empty())
+        .unwrap_or_else(|| item.slug.clone());
+    assar_gist(
+        st,
+        &item.slug,
+        &arquivos,
+        &titulo,
+        None,
+        item.created_at,
+        &base_url(&st.cfg, headers),
+    );
+}
+
+/// Cria o item `type=gist` e assa a página, o trecho comum do
+/// `handleGistUpload` e do `handleGistApi` do PHP. Devolve o total
+/// de bytes dos arquivos.
+#[allow(clippy::too_many_arguments)]
+fn criar_gist(
+    st: &Estado,
+    slug: &str,
+    arquivos: &[(String, Vec<u8>)],
+    titulo: &str,
+    tema: &str,
+    x_token: &str,
+    oneshot: bool,
+    expires_at: Option<i64>,
+    user_id: Option<&str>,
+    headers: &HeaderMap,
+) -> i64 {
+    gravar_arquivos_gist(st, slug, arquivos);
+    assar_gist(
+        st,
+        slug,
+        arquivos,
+        titulo,
+        Some(tema),
+        agora(),
+        &base_url(&st.cfg, headers),
+    );
+    let total: i64 = arquivos.iter().map(|(_, c)| c.len() as i64).sum();
+    let ficha = x_token.to_string();
+    let novo = NovoItem {
+        slug: slug.to_string(),
+        original_name: Some(titulo.to_string()),
+        tipo: "gist".into(),
+        target_url: None,
+        file_path: Some(format!("{slug}.zip")),
+        mime_type: Some("application/zip".into()),
+        size: total,
+        x_token: ficha,
+        is_oneshot: oneshot,
+        expires_at,
+        user_id: user_id.map(|u| u.to_string()),
+        data: None,
+    };
+    st.db.create_item(&novo, &hex_aleatorio(8), agora());
+    total
+}
+
+/// `App::handleGistUpload` do PHP: o ramo de gist do `POST /`.
+#[allow(clippy::too_many_arguments)]
+fn upload_gist(
+    st: &Arc<Estado>,
+    form: &Formulario,
+    slug: &str,
+    x_token: &str,
+    oneshot: bool,
+    expires_at: Option<i64>,
+    custom_name: &str,
+    user_id: Option<&str>,
+    headers: &HeaderMap,
+) -> Response {
+    let arquivos = coletar_arquivos_gist(form);
+    if arquivos.is_empty() {
+        return Resp::texto(
+            StatusCode::BAD_REQUEST,
+            "Error: No files provided for Gist.\n",
+        )
+        .into_response();
+    }
+    let total: i64 = arquivos.iter().map(|(_, c)| c.len() as i64).sum();
+    if total > st.cfg.max_upload_size {
+        return Resp::texto(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "Error: Gist payload exceeds maximum allowed size.\n",
+        )
+        .into_response();
+    }
+    let tema = if form
+        .get("theme")
+        .map(|t| t.to_lowercase() == "acad")
+        .unwrap_or(false)
+    {
+        "acad"
+    } else {
+        "zine"
+    };
+    let titulo = if !custom_name.is_empty() {
+        custom_name.to_string()
+    } else {
+        arquivos
+            .first()
+            .map(|(n, _)| n.clone())
+            .unwrap_or_else(|| "Gist".to_string())
+    };
+    criar_gist(
+        st, slug, &arquivos, &titulo, tema, x_token, oneshot, expires_at, user_id, headers,
+    );
+    // O PHP declara `text/plain` e o SAPI anexa `;charset=UTF-8`
+    // sem espaço — o corpo de sucesso do gist sai assim.
+    Resp::nova(
+        StatusCode::OK,
+        "text/plain;charset=UTF-8",
+        format!("{}/{}\n", base_url(&st.cfg, headers), slug).into_bytes(),
+    )
+    .com_header("x-token", x_token)
+    .into_response()
+}
+
+/// `App::handleGistApi` do PHP: `POST /api/gist` em JSON ou
+/// multipart. O portão de autenticação da API já rodou em
+/// `tratar_api` (o 401 daqui é o do próprio handler, para o modo
+/// público sem ficha — inalcançável no modo privado).
+fn api_gist(
+    st: &Arc<Estado>,
+    auth: &Option<Quem>,
+    headers: &HeaderMap,
+    corpo: &[u8],
+    form: &Formulario,
+) -> Response {
+    let cfg = &st.cfg;
+    if !cfg.public_mode && auth.is_none() {
+        return json_resp(
+            StatusCode::UNAUTHORIZED,
+            json_erro(
+                "Unauthorized",
+                "Ficha ou token de acesso inválido ou ausente para publicar gists.",
+            ),
+            false,
+        );
+    }
+    let user_id = auth.as_ref().and_then(|a| a.user_id.clone());
+    let content_type = headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    let eh_json = content_type.contains("application/json");
+
+    let mut arquivos: Vec<(String, Vec<u8>)> = Vec::new();
+    let mut titulo = String::new();
+    let mut expires: Option<String> = None;
+    let oneshot: bool;
+    let secret: bool;
+    let mut tema = "zine";
+
+    if eh_json {
+        let bruto: &[u8] = if corpo.is_empty() {
+            form.get("json").map(|s| s.as_bytes()).unwrap_or(b"")
+        } else {
+            corpo
+        };
+        let dados = proto::json_parse(bruto);
+        let files = dados.as_ref().and_then(|d| d.get("files")).cloned();
+        let files_ok = files.as_ref().map(|f| f.php_nao_vazio()).unwrap_or(false);
+        if !files_ok {
+            return json_resp(
+                StatusCode::BAD_REQUEST,
+                "{\"error\":\"Missing or invalid \\\"files\\\" object.\"}".into(),
+                false,
+            );
+        }
+        let dados = dados.unwrap();
+        if let Some(t) = dados.get("title").or_else(|| dados.get("description")) {
+            titulo = t.php_string();
+        }
+        if let Some(e) = dados.get("expires").or_else(|| dados.get("expiration")) {
+            if !matches!(e, proto::JsonVal::Null) {
+                expires = Some(e.php_string());
+            }
+        }
+        oneshot = dados
+            .get("oneshot")
+            .map(|v| v.php_nao_vazio())
+            .unwrap_or(false);
+        secret = dados
+            .get("secret")
+            .map(|v| v.php_nao_vazio())
+            .unwrap_or(false);
+        if let Some(t) = dados.get("theme") {
+            if t.php_string().to_lowercase() == "acad" {
+                tema = "acad";
+            }
+        }
+        match files.unwrap() {
+            proto::JsonVal::Obj(pares) => {
+                for (nome, valor) in pares {
+                    let conteudo = match valor {
+                        proto::JsonVal::Obj(_) | proto::JsonVal::Arr(_) => valor
+                            .get("content")
+                            .map(|c| c.php_string())
+                            .unwrap_or_default(),
+                        _ => valor.php_string(),
+                    };
+                    mapa_inserir(&mut arquivos, nome.clone(), conteudo.into_bytes());
+                }
+            }
+            proto::JsonVal::Arr(itens) => {
+                for (i, valor) in itens.iter().enumerate() {
+                    let conteudo = match valor {
+                        proto::JsonVal::Obj(_) | proto::JsonVal::Arr(_) => valor
+                            .get("content")
+                            .map(|c| c.php_string())
+                            .unwrap_or_default(),
+                        _ => valor.php_string(),
+                    };
+                    mapa_inserir(&mut arquivos, i.to_string(), conteudo.into_bytes());
+                }
+            }
+            _ => {}
+        }
+    } else {
+        arquivos = coletar_arquivos_gist(form);
+        titulo = form
+            .get("title")
+            .or_else(|| form.get("description"))
+            .or_else(|| form.get("customName"))
+            .unwrap_or("")
+            .to_string();
+        expires = form.get("expires").map(|s| s.to_string());
+        oneshot = form.get("oneshot").map(php_filter_bool).unwrap_or(false);
+        secret = form.get("secret").map(php_filter_bool).unwrap_or(false);
+        if form
+            .get("theme")
+            .map(|t| t.to_lowercase() == "acad")
+            .unwrap_or(false)
+        {
+            tema = "acad";
+        }
+    }
+
+    if arquivos.is_empty() {
+        return json_resp(
+            StatusCode::BAD_REQUEST,
+            "{\"error\":\"No files provided for Gist.\"}".into(),
+            false,
+        );
+    }
+    let total: i64 = arquivos.iter().map(|(_, c)| c.len() as i64).sum();
+    if total > cfg.max_upload_size {
+        return json_resp(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "{\"error\":\"Gist payload exceeds maximum allowed size.\"}".into(),
+            false,
+        );
+    }
+
+    let expires_at = proto::parse_expiration(expires.as_deref(), agora());
+    let slug = gerar_slug(&st.db, secret, cfg);
+    let x_token = hex_aleatorio(16);
+    let primeiro = arquivos
+        .first()
+        .map(|(n, _)| n.clone())
+        .unwrap_or_else(|| "Gist".to_string());
+    let titulo_final = if titulo.is_empty() {
+        primeiro
+    } else {
+        titulo.clone()
+    };
+    let total = criar_gist(
+        st,
+        &slug,
+        &arquivos,
+        &titulo_final,
+        tema,
+        &x_token,
+        oneshot,
+        expires_at,
+        user_id.as_deref(),
+        headers,
+    );
+
+    let base = base_url(cfg, headers);
+    let url = format!("{base}/{slug}");
+    let aceita = headers
+        .get(header::ACCEPT)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    if eh_json || aceita.contains("application/json") {
+        let nomes: Vec<String> = arquivos
+            .iter()
+            .map(|(n, _)| format!("        \"{}\"", proto::json_escape_sem_barra(n)))
+            .collect();
+        let corpo_json = format!(
+            "{{\n    \"slug\": \"{}\",\n    \"url\": \"{}\",\n    \"raw_url\": \"{}/raw\",\n    \"zip_url\": \"{}/zip\",\n    \"x_token\": \"{}\",\n    \"files\": [\n{}\n    ],\n    \"total_bytes\": {}\n}}",
+            proto::json_escape_sem_barra(&slug),
+            proto::json_escape_sem_barra(&url),
+            proto::json_escape_sem_barra(&url),
+            proto::json_escape_sem_barra(&url),
+            proto::json_escape_sem_barra(&x_token),
+            nomes.join(",\n"),
+            total
+        );
+        return Resp::nova(StatusCode::OK, "application/json", corpo_json.into_bytes())
+            .com_header("x-token", &x_token)
+            .into_response();
+    }
+    Resp::nova(
+        StatusCode::OK,
+        "text/plain;charset=UTF-8",
+        format!("{url}\n").into_bytes(),
+    )
+    .com_header("x-token", &x_token)
     .into_response()
 }
 
@@ -1736,10 +2312,9 @@ async fn tratar_api(
         }
     }
 
-    // Gists e Git HTTP são as fatias #79/#81: seguem 501, como no
-    // despacho do PHP elas existem mas aqui ainda não chegaram.
+    // Gist é a sub-fatia final do #79; Git HTTP é o #81 e segue 501.
     if endpoint == "gist" && *method == Method::POST {
-        return nao_portada();
+        return api_gist(st, &auth, headers, corpo, &form);
     }
     if endpoint == "git" && *method == Method::POST {
         return nao_portada();
@@ -3599,6 +4174,48 @@ async fn fallback(
                 .push(("content-length".into(), r.body.len().to_string()));
             return r.into_response();
         }
+        // Sub-rotas de gist (#79): embed.js, raw/r e zip, na ordem
+        // do PHP. Raw de nome inexistente e zip nulo não retornam
+        // aqui — caem pro fluxo GET normal, como no PHP.
+        if item.tipo == "gist" {
+            if acao == "embed.js" {
+                return embed_gist(&st, &item, &q, &headers);
+            }
+            if acao == "raw" || acao == "r" {
+                let pedido_nome = partes[2..].join("/");
+                let (nome_ref, conteudo) = if pedido_nome.is_empty() {
+                    let arquivos = ler_arquivos_gist(&st, &slug);
+                    let primeiro = arquivos.first().map(|(n, _)| n.clone()).unwrap_or_default();
+                    let c = ler_arquivo_gist(&st, &slug, &primeiro);
+                    (primeiro, c)
+                } else {
+                    let c = ler_arquivo_gist(&st, &slug, &pedido_nome);
+                    (pedido_nome, c)
+                };
+                if let Some(bytes) = conteudo {
+                    let mime = match mime::extensao(&nome_ref).as_str() {
+                        "md" | "markdown" => "text/markdown; charset=UTF-8",
+                        "json" => "application/json; charset=UTF-8",
+                        "html" => "text/html; charset=UTF-8",
+                        "css" => "text/css; charset=UTF-8",
+                        _ => "text/plain; charset=UTF-8",
+                    };
+                    return Resp::nova(StatusCode::OK, mime, bytes).into_response();
+                }
+            }
+            if acao == "zip" {
+                if let Some(zip) = zip_gist(&st, &slug) {
+                    let mut r = Resp::nova(StatusCode::OK, "application/zip", zip);
+                    r.headers.push((
+                        "content-disposition".into(),
+                        format!("attachment; filename=\"{}\"", nome_zip_pasta(&item)),
+                    ));
+                    r.headers
+                        .push(("content-length".into(), r.body.len().to_string()));
+                    return r.into_response();
+                }
+            }
+        }
         if acao == "og" || acao == "og.png" || acao == "embed.js" || acao == "zip" {
             // Em item doc, o PHP responde o embed.js com o 404
             // dele (o widget é de gist e de arquivo) e deixa o zip
@@ -3610,7 +4227,18 @@ async fn fallback(
                 )
                 .into_response();
             }
-            if !(item.tipo == "doc" && acao == "zip") {
+            if item.tipo == "file" && acao == "embed.js" {
+                // O PHP chama `Storage::getFileContent`, método que
+                // não existe: o embed.js de arquivo é um fatal do
+                // PHP (500 de corpo vazio), replicado e declarado.
+                return Resp::nova(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "text/html; charset=UTF-8",
+                    Vec::new(),
+                )
+                .into_response();
+            }
+            if !((item.tipo == "doc" || item.tipo == "gist") && acao == "zip") {
                 return nao_portada();
             }
         }
@@ -3643,7 +4271,7 @@ async fn fallback(
                 .into_response(),
             };
         }
-        if item.tipo != "file" && item.tipo != "doc" {
+        if item.tipo != "file" && item.tipo != "doc" && item.tipo != "gist" {
             return nao_portada();
         }
     }
@@ -3797,6 +4425,73 @@ async fn fallback(
                     &html_nome,
                     "text/html; charset=UTF-8",
                     &display,
+                    true,
+                    &headers,
+                );
+            }
+            "gist" => {
+                st.db.increment_views(&slug);
+                let views_depois = item.views + 1;
+                let queima = item.is_oneshot
+                    || item
+                        .max_downloads
+                        .map(|max| views_depois >= max)
+                        .unwrap_or(false);
+                if queima {
+                    // O PHP apaga arquivos e item ANTES de servir:
+                    // o bruto sai vazio e o HTML sai a página
+                    // reassada com zero arquivos (quirk provado
+                    // na suíte).
+                    st.apagar_arquivos_item(&item);
+                    st.db.delete_by_slug(&slug);
+                }
+                let aceita = headers
+                    .get(header::ACCEPT)
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or("");
+                let bruto = q.contains_key("raw") || !aceita.contains("text/html");
+                if bruto {
+                    let arquivos = ler_arquivos_gist(&st, &slug);
+                    let mut corpo: Vec<u8> = Vec::new();
+                    if arquivos.len() == 1 {
+                        corpo = arquivos[0].1.clone();
+                    } else {
+                        for (nome, conteudo) in &arquivos {
+                            corpo.extend_from_slice(format!("=== File: {nome} ===\n").as_bytes());
+                            corpo.extend_from_slice(conteudo);
+                            corpo.extend_from_slice(b"\n\n");
+                        }
+                    }
+                    return Resp::nova(StatusCode::OK, "text/plain; charset=UTF-8", corpo)
+                        .into_response();
+                }
+                // Rebake só por ausência do assado, sem tema, com
+                // o `created_at` gravado no item.
+                let html_nome = format!("{slug}.html");
+                if !st.caminho_arquivo(&html_nome).is_file() {
+                    reassar_gist(&st, &item, &headers);
+                }
+                if queima {
+                    // O `streamFile` com a queima serve o assado e
+                    // o apaga ao fim do pedido (o parâmetro
+                    // `$oneshot` dele é o `$shouldBurn`).
+                    let caminho = st.caminho_arquivo(&html_nome);
+                    let bytes = std::fs::read(&caminho).unwrap_or_default();
+                    let resp = servir_stream(
+                        bytes,
+                        "text/html; charset=UTF-8",
+                        &html_nome,
+                        true,
+                        &headers,
+                    );
+                    let _ = std::fs::remove_file(&caminho);
+                    return resp;
+                }
+                return stream_puro(
+                    &st,
+                    &html_nome,
+                    "text/html; charset=UTF-8",
+                    &html_nome,
                     true,
                     &headers,
                 );

@@ -6,11 +6,13 @@ rotas, mesmos corpos, mesmos status; a paridade é provada por testes contra
 o PHP real, não por promessa.
 
 Estado: fatias 1 (#76), 2 (#77), 3 (#78) e 4 (#80) cobertas. A
-fatia 5 (#79) está **em andamento**: a página de planilha
-compartilhada, o renderer Markdown e os fluxos de documento/zine
-(upload com marca `doc`, GET de doc com rebake, rebake no PATCH
-e PDF via Joaju) já pousaram em PRs separados; só o gist segue o
-contrato abaixo respondendo 501 até o porte dele pousar. Da fatia 1: raiz (banner de
+fatia 5 (#79) teve todas as sub-fatias de porte entregues em PRs
+separados: a página de planilha compartilhada, o renderer
+Markdown, os fluxos de documento/zine (upload com marca `doc`,
+GET de doc com rebake, rebake no PATCH e PDF via Joaju) e os
+fluxos de gist (a última sub-fatia de porte). O #79 segue aberto
+só pelo fechamento (restante da suíte, mutação ph7 completa e
+laudo ph9). Da fatia 1: raiz (banner de
 texto e Web UI em pt/en, com modo público e tamanho máximo da
 configuração), 401 do `/list`, 404 de item e de card OG, 405 na raiz.
 
@@ -116,11 +118,12 @@ fatia de planilhas (#79) vai ligar à página:
   fragmento da biblioteca byte a byte igual ao do binário de
   referência sobre planilhas geradas pela API da crate.
 
-Da fatia 5 (#79, paridade gist, zine/markdown e planilhas — em
-andamento; por ora só a página de planilha, ao fim da seção), o
-contrato é, sobre o mesmo banco e a mesma pasta de arquivos:
+Da fatia 5 (#79, paridade gist, zine/markdown e planilhas —
+todas as sub-fatias de porte entregues; o fechamento do ticket
+segue pendente), o contrato é, sobre o mesmo banco e a mesma
+pasta de arquivos:
 
-- Gists multifiles: `POST /` com `files[]` ou `type=gist`
+- Gists multifiles (**entregue**): `POST /` com `files[]` ou `type=gist`
   (`Storage::storeGistFiles` em `<slug>_gist/`, título do
   `customName` ou do primeiro arquivo, HTML assado do
   `GistRenderer::render` em `<slug>.html`, item `type=gist` com
@@ -141,6 +144,47 @@ contrato é, sobre o mesmo banco e a mesma pasta de arquivos:
   (`Storage::getGistZip`, nome de download do `original_name`
   sanitizado) e `/<slug>/embed.js` (`GistRenderer::renderEmbedJs`;
   para `file`, o mesmo widget com o arquivo único).
+  Detalhes do gist lidos do PHP (sub-fatia gist, a última de porte
+  do #79): o rebake do GET é **só por ausência** do `<slug>.html`,
+  como no doc, mas **sem** `default_theme` (o assado de rebake sai
+  sempre `zine`; o tema `acad` só entra no assado da criação, via
+  POST) e com título `original_name ?: slug` e o `created_at`
+  gravado no item. A queima (oneshot/cota) apaga arquivos e item
+  **antes** de servir, como no doc — com a queima, o bruto sai
+  vazio e o HTML sai a página reassada com zero arquivos (quirk do
+  PHP, provado na suíte). `Storage::getGistFiles` usa
+  `RecursiveIteratorIterator` **sem ordenação explícita**: a ordem
+  observável é a ordem de leitura do diretório (recursiva, folhas
+  primeiro), e é ela que manda no "primeiro arquivo" do
+  `/raw`, na ordem dos blocos do bruto multifiles, nas entradas do
+  ZIP e na lista do `embed.js` — o porte replica a ordem, sem
+  "corrigir"; quem ordena é só o `GistRenderer::render` (README
+  primeiro, depois `strcasecmp`), nas abas/panes/opções da página.
+  `storeGistFiles` limpa cada nome (`../` e `..\` removidos,
+  `[^\w\-.\/]` vira `_`, subpastas preservadas). `raw` de nome
+  inexistente e `zip` de gist sem arquivos **caem para o fluxo GET
+  normal** do item (o PHP não retorna ali). O `embed.js` monta a
+  base do `REQUEST_SCHEME`/`Host` do pedido (não do
+  `getBaseUrl`), aceita `?file=`/`?theme=` e responde os 404
+  exatos de tipo não suportado e de nenhum arquivo. O ZIP do gist
+  é o `getGistZip`: o `<slug>.zip` em cache quando existe; senão o
+  `SimpleZip` sobre os arquivos na ordem do iterador, gravado em
+  cache (aqui, o `montar_zip` em STORE, como no ZIP de pasta).
+  O porte é o módulo `gist` (página e widget em moldes verbatim
+  com sentinelas, `assets/pagina_gist.html` e
+  `assets/embed_gist.js`; fragmentos de aba/pane transcritos dos
+  heredocs) sobre o renderer Markdown portado, provado byte a
+  byte nos cruzamentos RS×PHP pela `parity_gist_doc_test`
+  (upload, API JSON/multipart, página, bruto, raw, ZIP por
+  entradas/conteúdos via python, embed.js, rebake e oneshot).
+  Duas declarações desta sub-fatia: (1) o `embed.js` de item
+  `file` é um **fatal do PHP** — o `App.php` chama
+  `Storage::getFileContent`, método que não existe; o RS
+  responde o mesmo 500 de corpo vazio, provado na suíte; (2) a
+  base do embed.js sai do `REQUEST_SCHEME ?? 'https'` do PHP —
+  sem a variável (o caso do `php -S`), a base é `https` mesmo em
+  pedido `http` (quirk provado na suíte; aqui, o sinal é o
+  `X-Forwarded-Proto`, com `https` de padrão).
 - Documentos Markdown (tipo `doc`) (**entregue**): upload `POST /` com marca de
   documento (`doc` presente no POST ou na query, `render` em
   {true,1,md,markdown,doc}, `type=doc` ou cabeçalho `Fuxico-Doc`
@@ -225,9 +269,9 @@ contrato é, sobre o mesmo banco e a mesma pasta de arquivos:
   página em molde verbatim capturado da saída do PHP em
   `assets/pagina_markdown.html`, com sentinelas) e
   `renderizar_inline`, sem nenhuma rota nova: quem consome o
-  renderer são os fluxos doc/gist acima — os de doc pousam na
-  sub-fatia seguinte à do renderer; os de gist seguem pendentes
-  neste ticket e respondendo 501. Os padrões PCRE com
+  renderer são os fluxos doc/gist acima — os de doc pousaram na
+  sub-fatia seguinte à do renderer e os de gist na última
+  sub-fatia de porte do ticket. Os padrões PCRE com
   lookbehind/lookahead (`renderInline` inteiro, os splits de
   título de callout) viram scanners manuais equivalentes, sem
   trocar a engine de regex; cada quirk do PHP vira caso da suíte

@@ -2678,7 +2678,8 @@ const PAGINA_MARKDOWN: &str = include_str!("../assets/pagina_markdown.html");
 /// O `date('Y-m-d H:i:s', $epoch)` do PHP em UTC (o PHP do
 /// ambiente roda em UTC): conversão civil a partir dos dias
 /// desde a época (algoritmo de Hinnant), sem dependência nova.
-fn formatar_data(epoch: i64) -> String {
+/// Público para o porte do gist (#79), que formata a mesma data.
+pub fn formatar_data(epoch: i64) -> String {
     let dias = epoch.div_euclid(86_400);
     let segs = epoch.rem_euclid(86_400);
     let z = dias + 719_468;
