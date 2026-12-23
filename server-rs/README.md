@@ -7,8 +7,11 @@ o PHP real, não por promessa.
 
 Estado: fatias 1 (#76), 2 (#77), 3 (#78) e 4 (#80) cobertas. A
 fatia 5 (#79) está **em andamento**: a página de planilha
-compartilhada está entregue e provada; gist e zine/markdown seguem
-o contrato abaixo e respondem 501 até o porte pousar. Da fatia 1: raiz (banner de
+compartilhada e o renderer Markdown já pousaram em PRs separados;
+esta sub-fatia entrega os fluxos de documento/zine (upload com
+marca `doc`, GET de doc com rebake, rebake no PATCH e PDF via
+Joaju) e só o gist segue o contrato abaixo respondendo 501 até o
+porte dele pousar. Da fatia 1: raiz (banner de
 texto e Web UI em pt/en, com modo público e tamanho máximo da
 configuração), 401 do `/list`, 404 de item e de card OG, 405 na raiz.
 
@@ -140,27 +143,59 @@ contrato é, sobre o mesmo banco e a mesma pasta de arquivos:
   sanitizado) e `/<slug>/embed.js` (`GistRenderer::renderEmbedJs`;
   para `file`, o mesmo widget com o arquivo único).
 - Documentos Markdown (tipo `doc`): upload `POST /` com marca de
-  documento (`doc` presente, `render` em {true,1,md,markdown,doc},
-  `type=doc` ou cabeçalho `Fuxico-Doc`) e arquivo Markdown (extensão
+  documento (`doc` presente no POST ou na query, `render` em
+  {true,1,md,markdown,doc}, `type=doc` ou cabeçalho `Fuxico-Doc`
+  verdadeiro no `filter_var` do PHP) e arquivo Markdown (extensão
   `md` ou mime em {text/markdown, text/x-markdown, text/plain})
   assa o HTML do `MarkdownRenderer::render` em `<slug>.html`
-  (tema `acad` só quando o POST pede `acad`, senão `zine`), apaga o
-  `<slug>.pdf` em cache, guarda `assets[]` em `<slug>_assets/` e
-  responde a URL **sem** extensão; o item guarda mime
-  `text/markdown` e `data={"theme":...}`. `GET /<slug>` de doc:
-  bruto faz stream do `.md` como `text/plain` com o nome original;
-  com `text/html`, serve o assado (rebake se faltar, tema de
-  `data.theme`) com nome de exibição `<nome>.html`. O
+  (tema `acad` só quando o POST pede `acad`, senão `zine`; o
+  `created_at` das opções é o `time()` do pedido), apaga o
+  `<slug>.pdf` em cache, guarda cada `assets[]` em
+  `<slug>_assets/` pelo nome base e responde a URL **sem**
+  extensão; o item guarda mime `text/markdown`, tamanho do `.md`
+  gravado e `data={"theme":...}`. `GET /<slug>` de doc conta a
+  view e queima oneshot/cota **antes** de servir, apagando
+  arquivos e item — com a queima, o stream responde o 404
+  `File Not Found` do `Storage::streamFile` (quirk do PHP,
+  provado na suíte); sem queima: bruto (Accept sem `text/html` ou
+  `?raw`) faz stream do `.md` como `text/plain; charset=UTF-8`
+  com o nome original (ou `<slug>.md`); com `text/html`, serve o
+  assado com nome de exibição `<nome>.html`. O rebake do GET é
+  só por ausência: o PHP regenera o `<slug>.html` **somente se o
+  arquivo não existir** (não há regra de mtime no GET), com o
+  `created_at` gravado no item e o tema de `data.theme`. O
   `MarkdownRenderer` portado cobre frontmatter YAML simples,
   placeholders de código/math/HTML antes de qualquer substituição,
   headings, listas, tabelas, blockquotes, callouts Obsidian,
   wikilinks, embeds, imagens/links com prefixo de assets, footnotes,
   `==mark==` e diagramas Joaju (URL de render; sem o serviço, a
-  degradação é a do PHP). `PATCH /api/items/<slug>` ganha o rebake:
-  virar doc, mudar conteúdo e/ou tema regeneram o `<slug>.html`.
+  degradação é a do PHP). `PATCH /api/items/<slug>` ganha o
+  rebake, com os três gatilhos do PHP e as diferenças entre eles:
+  virar `doc` (de `file`) assa o `<slug>.html` **sem** tocar no
+  PDF em cache; `rebake` não vazio ou troca de tema em item `doc`
+  assam e apagam o `<slug>.pdf`; editar `content` de item `doc`
+  (ou virando `doc` no mesmo pedido) assa a partir do conteúdo
+  novo e apaga o PDF; virar `file` apaga o `<slug>.html`. O tema
+  do assado é o do pedido, senão o de `data.theme`, senão `zine`;
+  título e `created_at` são os do item gravado. PDF de doc:
   `/<slug>/pdf` e `/<slug>.pdf` compilam via Joaju
-  (`POST <FUXICO_JOAJU_URL>/compile`) com cache em `<slug>.pdf`;
-  falha sem cache é o 502 exato do PHP.
+  (`App::compileDocToPdf`: `POST <FUXICO_JOAJU_URL>/compile`,
+  timeout de 60 s, sem seguir redirects) com cache em
+  `<slug>.pdf` — o cache vale se o PDF existe, tem tamanho > 0,
+  `mtime >= mtime` do `.md` e nenhum arquivo de `<slug>_assets/`
+  é mais novo que ele; sem assets, o payload é o JSON
+  `{"markdown": ...}` do `json_encode` padrão; com assets, é um
+  ZIP (o `SimpleZip` do PHP; aqui o `montar_zip` em STORE, como
+  no ZIP de pasta) com `main.md`, `attachments/<nome>` e `<nome>`
+  por asset, em ordem alfabética. A resposta do Joaju só vira
+  cache se for 200, tiver mais de 100 bytes e começar com
+  `%PDF-`. Servir o PDF não conta view: cabeçalhos
+  `application/pdf`, `Content-Disposition: inline` com
+  `<nome-sem-extensão>.pdf`, `Content-Length` e
+  `Cache-Control: public, max-age=86400`. Falha na compilação:
+  `/<slug>/pdf` responde o 502 `Erro ao compilar PDF via
+  Joaju.`; `/<slug>.pdf` **cai para o GET normal do doc** (o PHP
+  só serve o PDF dali se a compilação tiver sucesso).
 - Página de planilha compartilhada (**entregue**): `GET /<slug>`
   de `file` planilha (`SpreadsheetRenderer::isSpreadsheet`: mime
   XLSX ou extensão `.xlsx`) com Accept `text/html` de navegador
@@ -181,7 +216,8 @@ contrato é, sobre o mesmo banco e a mesma pasta de arquivos:
   página em molde verbatim capturado da saída do PHP em
   `assets/pagina_markdown.html`, com sentinelas) e
   `renderizar_inline`, sem nenhuma rota nova: quem consome o
-  renderer são os fluxos doc/gist acima, que seguem pendentes
+  renderer são os fluxos doc/gist acima — os de doc pousam na
+  sub-fatia seguinte à do renderer; os de gist seguem pendentes
   neste ticket e respondendo 501. Os padrões PCRE com
   lookbehind/lookahead (`renderInline` inteiro, os splits de
   título de callout) viram scanners manuais equivalentes, sem
