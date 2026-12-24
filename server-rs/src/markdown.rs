@@ -2860,4 +2860,253 @@ mod tests {
             "a_b_c e <em>vai</em> e <em>vem</em>"
         );
     }
+    // Reforço da ph7 (rodada 1): o `analisar` e o `renderizar_inline`
+    // congelados sobre a bateria de casos do corpus de paridade
+    // (saídas byte a byte iguais às do PHP 8.5 real, provadas pela
+    // parity_markdown_test) — sem estes testes, nenhum mutante do
+    // `analisar` era pego pelos unitários (141 perdidos na 1ª rodada).
+    fn opcoes_congeladas() -> OpcoesMarkdown {
+        OpcoesMarkdown {
+            criado_em: Some(1_735_689_600),
+            desabilitar_diagramas: true,
+            ..Default::default()
+        }
+    }
+
+    fn conferir(entrada: &str, html: &str, meta: &[(&str, &str)]) {
+        let a = analisar(entrada, &opcoes_congeladas());
+        assert_eq!(a.html, html, "html do caso: {entrada:?}");
+        let meta_esperada: Vec<(String, String)> = meta
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+        assert_eq!(a.meta, meta_esperada, "meta do caso: {entrada:?}");
+    }
+
+    fn conferir_inline(entrada: &str, esperado: &str) {
+        assert_eq!(
+            renderizar_inline(entrada, &opcoes_congeladas()),
+            esperado,
+            "inline do caso: {entrada:?}"
+        );
+    }
+
+    #[test]
+    fn analisar_bateria_congelada() {
+        // caso: frontmatter
+        conferir("---\ntitle: Fofoca Acadêmica\ntheme: acad\nauthor: \"Lumen\"\n# comentário ignorado\nchave: valor com: dois pontos\nvazia:\n---\n\n# Título Principal\n\nTexto introdutório com **negrito** e *itálico*.\n\n## Subtítulo do Bafão\n", "<h1 id=\"titulo-principal\">Título Principal</h1>\n<p>Texto introdutório com <strong>negrito</strong> e <em>itálico</em>.</p>\n<h2 id=\"subtitulo-do-bafao\">Subtítulo do Bafão</h2>", &[("title", "Fofoca Acadêmica"), ("theme", "acad"), ("author", "Lumen"), ("chave", "valor com: dois pontos"), ("vazia", "")]);
+
+        // caso: titulos
+        conferir("# Um\n## Dois\n### Três\n#### Quatro\n##### Cinco\n###### Seis\n####### Sete não é título\n#SemEspaço também não\n## Título com **negrito** e `código`\n# Acentuação e Símbolos Çãõ\n", "<h1 id=\"um\">Um</h1>\n<h2 id=\"dois\">Dois</h2>\n<h3 id=\"tres\">Três</h3>\n<h4 id=\"quatro\">Quatro</h4>\n<h5 id=\"cinco\">Cinco</h5>\n<h6 id=\"seis\">Seis</h6>\n<p>####### Sete não é título #SemEspaço também não</p>\n<h2 id=\"titulo-com-negrito-e-codigo\">Título com <strong>negrito</strong> e <code>código</code></h2>\n<h1 id=\"acentuacao-e-simbolos-cao\">Acentuação e Símbolos Çãõ</h1>", &[]);
+
+        // caso: inline-completo
+        conferir("Parágrafo com **negrito forte**, __outro negrito__, *itálico*, _também itálico_, ~~riscado~~, ==marca amarela==, `código *sem* formatação`, $x^2 + y_i$ inline, conta api_v1_path preservada e [um link](https://exemplo.com/rota_a) no fim.\n", "<p>Parágrafo com <strong>negrito forte</strong>, <strong>outro negrito</strong>, <em>itálico</em>, <em>também itálico</em>, <del>riscado</del>, <mark>marca amarela</mark>, <code>código *sem* formatação</code>, $x^2 + y_i$ inline, conta api_v1_path preservada e <a href=\"https://exemplo.com/rota_a\" target=\"_blank\" rel=\"noopener noreferrer\">um link</a> no fim.</p>", &[]);
+
+        // caso: listas
+        conferir("- item um\n- item dois com **negrito**\n* item asterisco\n+ item mais\n\n1. primeiro\n2. segundo\n\n- [ ] tarefa aberta\n- [x] tarefa feita\n- [X] tarefa feita maiúscula\n\nParágrafo depois da lista.\n", "<ul>\n<li>item um</li>\n<li>item dois com <strong>negrito</strong></li>\n<li>item asterisco</li>\n<li>item mais</li>\n</ul>\n<ol>\n<li>primeiro</li>\n<li>segundo</li>\n</ol>\n<ul>\n<li class=\"task-list-item\"><input type=\"checkbox\"  disabled> tarefa aberta</li>\n<li class=\"task-list-item\"><input type=\"checkbox\" checked disabled> tarefa feita</li>\n<li class=\"task-list-item\"><input type=\"checkbox\" checked disabled> tarefa feita maiúscula</li>\n</ul>\n<p>Parágrafo depois da lista.</p>", &[]);
+
+        // caso: citacao
+        conferir("> Primeira linha da citação\n> segunda linha com *itálico*\n>\n> Outro trecho\n\nFora da citação.\n", "<blockquote>Primeira linha da citação<br>segunda linha com <em>itálico</em><br><br>Outro trecho</blockquote>\n<p>Fora da citação.</p>", &[]);
+
+        // caso: callouts
+        conferir("> [!NOTE] Aviso Importante\n> Essa nota foi compilada com Joaju.\n\n> [!warning]+\n> Callout aberto sem título.\n\n> [!DANGER]- Fechado\n> Corpo do perigo.\n\n> [!TIP]\n> Dica sem título na linha.\n\n> [!desconhecido] Tipo Novo\n> Ícone cai no note.\n", "<div class=\"callout callout-note\"><div class=\"callout-title\"><span class=\"callout-icon\"><svg viewBox=\"0 0 24 24\" width=\"18\" height=\"18\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z\"/><path d=\"m15 5 4 4\"/></svg></span><span class=\"callout-title-text\">Aviso Importante</span></div><div class=\"callout-content\"><p>Essa nota foi compilada com Joaju.</p></div></div>\n<details open class=\"callout callout-warning\"><summary class=\"callout-title\"><span class=\"callout-icon\"><svg viewBox=\"0 0 24 24\" width=\"18\" height=\"18\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z\"/><line x1=\"12\" x2=\"12\" y1=\"9\" y2=\"13\"/><line x1=\"12\" x2=\"12.01\" y1=\"17\" y2=\"17\"/></svg></span><span class=\"callout-title-text\">Warning</span><span class=\"callout-fold\"><svg viewBox=\"0 0 24 24\" width=\"16\" height=\"16\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"m6 9 6 6 6-6\"/></svg></span></summary><div class=\"callout-content\"><p>Callout aberto sem título.</p></div></details>\n<details class=\"callout callout-danger\"><summary class=\"callout-title\"><span class=\"callout-icon\"><svg viewBox=\"0 0 24 24\" width=\"18\" height=\"18\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><polygon points=\"13 2 3 14 12 14 11 22 21 10 12 10 13 2\"/></svg></span><span class=\"callout-title-text\">Fechado</span><span class=\"callout-fold\"><svg viewBox=\"0 0 24 24\" width=\"16\" height=\"16\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"m6 9 6 6 6-6\"/></svg></span></summary><div class=\"callout-content\"><p>Corpo do perigo.</p></div></details>\n<div class=\"callout callout-tip\"><div class=\"callout-title\"><span class=\"callout-icon\"><svg viewBox=\"0 0 24 24\" width=\"18\" height=\"18\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M8.5 14.5A2.5 2.5 0 0 0 11 12c0-1.38-.5-2-1-3-1.072-2.143-.224-4.054 2-6 .5 2.5 2 4.9 4 6.5 2 1.6 3 3.5 3 5.5a7 7 0 1 1-14 0c0-1.153.433-2.294 1-3a2.5 2.5 0 0 0 2.5 2.5z\"/></svg></span><span class=\"callout-title-text\">Tip</span></div><div class=\"callout-content\"><p>Dica sem título na linha.</p></div></div>\n<div class=\"callout callout-desconhecido\"><div class=\"callout-title\"><span class=\"callout-icon\"><svg viewBox=\"0 0 24 24\" width=\"18\" height=\"18\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z\"/><path d=\"m15 5 4 4\"/></svg></span><span class=\"callout-title-text\">Tipo Novo</span></div><div class=\"callout-content\"><p>Ícone cai no note.</p></div></div>", &[]);
+
+        // caso: callout-splits
+        conferir("> [!NOTE] Será que este título longo funciona mesmo? O resto vira corpo do callout aqui\n> Linha seguinte do corpo.\n\n> [!INFO] Um título comprido qualquer: o que vem depois dos dois pontos é corpo\n> Corpo real.\n\n> [!ABSTRACT] Título longo de verdade **parte em negrito** e o restante segue\n> Corpo.\n\n> [!SUMMARY] Resultados preliminares do estudo Em seguida apresentamos os dados coletados\n> Corpo.\n\n> [!NOTE] Um título realmente muito longo que não casa com nenhum padrão de divisão conhecido\n> Corpo.\n", "<div class=\"callout callout-note\"><div class=\"callout-title\"><span class=\"callout-icon\"><svg viewBox=\"0 0 24 24\" width=\"18\" height=\"18\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z\"/><path d=\"m15 5 4 4\"/></svg></span><span class=\"callout-title-text\">Será que este título longo funciona mesmo?</span></div><div class=\"callout-content\"><p>O resto vira corpo do callout aqui Linha seguinte do corpo.</p></div></div>\n<div class=\"callout callout-info\"><div class=\"callout-title\"><span class=\"callout-icon\"><svg viewBox=\"0 0 24 24\" width=\"18\" height=\"18\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><circle cx=\"12\" cy=\"12\" r=\"10\"/><path d=\"M12 16v-4\"/><path d=\"M12 8h.01\"/></svg></span><span class=\"callout-title-text\">Um título comprido qualquer:</span></div><div class=\"callout-content\"><p>o que vem depois dos dois pontos é corpo Corpo real.</p></div></div>\n<div class=\"callout callout-abstract\"><div class=\"callout-title\"><span class=\"callout-icon\"><svg viewBox=\"0 0 24 24\" width=\"18\" height=\"18\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><rect width=\"8\" height=\"4\" x=\"8\" y=\"2\" rx=\"1\" ry=\"1\"/><path d=\"M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2\"/><path d=\"M12 11h4\"/><path d=\"M12 16h4\"/><path d=\"M8 11h.01\"/><path d=\"M8 16h.01\"/></svg></span><span class=\"callout-title-text\">Título longo de verdade</span></div><div class=\"callout-content\"><p><strong>parte em negrito</strong> e o restante segue Corpo.</p></div></div>\n<div class=\"callout callout-summary\"><div class=\"callout-title\"><span class=\"callout-icon\"><svg viewBox=\"0 0 24 24\" width=\"18\" height=\"18\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><rect width=\"8\" height=\"4\" x=\"8\" y=\"2\" rx=\"1\" ry=\"1\"/><path d=\"M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2\"/><path d=\"M12 11h4\"/><path d=\"M12 16h4\"/><path d=\"M8 11h.01\"/><path d=\"M8 16h.01\"/></svg></span><span class=\"callout-title-text\">Resultados preliminares do estudo</span></div><div class=\"callout-content\"><p>Em seguida apresentamos os dados coletados Corpo.</p></div></div>\n<div class=\"callout callout-note\"><div class=\"callout-title\"><span class=\"callout-icon\"><svg viewBox=\"0 0 24 24\" width=\"18\" height=\"18\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z\"/><path d=\"m15 5 4 4\"/></svg></span><span class=\"callout-title-text\">Um título realmente muito longo que não casa com nenhum padrão de divisão conhecido</span></div><div class=\"callout-content\"><p>Corpo.</p></div></div>", &[]);
+
+        // caso: tabelas
+        conferir("| Nome | Papel | Situação |\n| :--- | :---: | ---: |\n| Brenda | Trava **Hacker** | Ativa |\n| Safira | Produtora | Aquendada |\n\n| Simples | Sem alinhamento |\n| --- | --- |\n| a | b |\n\n| Só cabeçalho |\n\nDepois.\n", "<div class=\"table-wrapper\"><table><thead><tr><th style=\"text-align:left;\">Nome</th><th style=\"text-align:center;\">Papel</th><th style=\"text-align:right;\">Situação</th></tr></thead><tbody><tr><td style=\"text-align:left;\">Brenda</td><td style=\"text-align:center;\">Trava <strong>Hacker</strong></td><td style=\"text-align:right;\">Ativa</td></tr><tr><td style=\"text-align:left;\">Safira</td><td style=\"text-align:center;\">Produtora</td><td style=\"text-align:right;\">Aquendada</td></tr></tbody></table></div>\n<div class=\"table-wrapper\"><table><thead><tr><th style=\"text-align:left;\">Simples</th><th style=\"text-align:left;\">Sem alinhamento</th></tr></thead><tbody><tr><td style=\"text-align:left;\">a</td><td style=\"text-align:left;\">b</td></tr></tbody></table></div>\n\n<p>Depois.</p>", &[]);
+
+        // caso: codigo-cercado
+        conferir("Antes.\n\n```python\ndef deboche():\n    return \"babado %% não some\"\n```\n\n```\nsem linguagem %% some? não, é código\n```\n\n    \nDepois.\n", "<p>Antes.</p>\n<div class=\"code-block-wrapper\"><div class=\"code-block-header\"><span>PYTHON</span><button type=\"button\" class=\"btn-copy-code\" onclick=\"copyCode(this)\">Copiar</button></div><pre><code class=\"language-python\">def deboche():\n    return &quot;babado %% não some&quot;</code></pre></div>\n<div class=\"code-block-wrapper\"><div class=\"code-block-header\"><span>TEXT</span><button type=\"button\" class=\"btn-copy-code\" onclick=\"copyCode(this)\">Copiar</button></div><pre><code class=\"language-text\">sem linguagem %% some? não, é código</code></pre></div>\n<div class=\"code-block-wrapper\"><div class=\"code-block-header\"><span>TEXT</span><button type=\"button\" class=\"btn-copy-code\" onclick=\"copyCode(this)\">Copiar</button></div><pre><code></code></pre></div>\n<p>Depois.</p>", &[]);
+
+        // caso: comentarios-obsidian
+        conferir("Texto antes %% comentário curto %% texto depois.\n\n%%\nBloco de comentário\nmultilinha\n%%\n\nParágrafo final%%%%vazio antes.\n", "<p>Texto antes  texto depois.</p>\n<p>Parágrafo finalvazio antes.</p>", &[]);
+
+        // caso: math
+        conferir("Veja $$x + y$$ aqui no meio.\n\n$$\n\\frac{a}{b} < c\n$$\n\nInline $e = mc^2$ e escapado \\$não é math\\$ no texto.\n", "<p>Veja $$x + y$$ aqui no meio.</p>\n<div class=\"math-block\">$$\n\\frac{a}{b} &lt; c\n$$</div>\n<p>Inline $e = mc^2$ e escapado \\$não é math\\$ no texto.</p>", &[]);
+
+        // caso: codigo-indentado
+        conferir("Texto antes.\n\n    linha de código um\n    segunda linha <b>\n\n    graph TD\n    A --> B\n    B -> C\n\nDepois.\n", "<p>Texto antes.</p>\n<div class=\"code-block-wrapper\"><div class=\"code-block-header\"><span>DIAGRAMA</span><button type=\"button\" class=\"btn-copy-code\" onclick=\"copyCode(this)\">Copiar</button></div><pre><code>linha de código um\nsegunda linha &lt;b&gt;\n\ngraph TD\nA --&gt; B\nB -&gt; C</code></pre></div>\n<p>Depois.</p>", &[]);
+
+        // caso: footnotes
+        conferir("Texto com nota[^um] e outra[^rotulo].\n\n[^um]: Conteúdo da **primeira** nota.\n[^rotulo]: Nota com rótulo\n    continuação indentada da nota\ncontinuação sem indentação\n\nParágrafo final.\n", "<p>Texto com nota<sup class=\"footnote-ref\"><a href=\"#fn-um\" id=\"fnref-um\">[um]</a></sup> e outra<sup class=\"footnote-ref\"><a href=\"#fn-rotulo\" id=\"fnref-rotulo\">[rotulo]</a></sup>.</p>\n<p>Parágrafo final.</p>\n<section class=\"footnotes\"><hr><ol><li id=\"fn-um\">Conteúdo da <strong>primeira</strong> nota. <a href=\"#fnref-um\" class=\"footnote-backref\">↩</a></li><li id=\"fn-rotulo\">Nota com rótulo continuação indentada da nota continuação sem indentação <a href=\"#fnref-rotulo\" class=\"footnote-backref\">↩</a></li></ol></section>", &[]);
+
+        // caso: hr-e-paragrafos
+        conferir("Primeira linha\nsegunda linha do mesmo parágrafo\nterceira linha.\n\n---\n\n***\n\n___\n\n--\n\n---x some da saída\n\nÚltimo parágrafo.\n", "<p>Primeira linha segunda linha do mesmo parágrafo terceira linha.</p>\n<hr>\n<hr>\n<hr>\n<p>--</p>\n<p>Último parágrafo.</p>", &[]);
+
+        // caso: vazio
+        conferir("", "", &[]);
+
+        // caso: so-frontmatter
+        conferir("---\ntitle: Só Meta\n---\n", "", &[("title", "Só Meta")]);
+
+        // caso: slugify-pesado
+        conferir("# Straße und Æsop\n# Œuvre Łódź Test\n# © Símbolos & Cia €\n# 日本語のタイトル\n# Emoji 😀 no Título\n# Ünïcödé Ñandú\n# Ŋada Ħal Ŧe ſta ƒino µ\n", "<h1 id=\"strasse-und-aesop\">Straße und Æsop</h1>\n<h1 id=\"oeuvre-lod-z-test\">Œuvre Łódź Test</h1>\n<h1 id=\"c-simbolos-cia-eur\">© Símbolos & Cia €</h1>\n<h1 id=\"\">日本語のタイトル</h1>\n<h1 id=\"emoji--d-no-titulo\">Emoji 😀 no Título</h1>\n<h1 id=\"unicode-nandu\">Ünïcödé Ñandú</h1>\n<h1 id=\"ada-hal-te-sta-fino-u\">Ŋada Ħal Ŧe ſta ƒino µ</h1>", &[]);
+
+        // caso: imagens-e-links
+        conferir("![[forest_plot_iniquidades_sc_2024.png]]\n![[grafico_com_multiplos_underscores.png|Legenda do Gráfico]]\n![Imagem Padrão](subpasta/minha_foto_com_underscore.png)\n[meu_link_com_underscore](https://example.com/api_v1_path)\n![Absoluta](https://cdn.exemplo.com/foto.png)\n![Dados](data:image/png;base64,iVBORw0KGgo=)\n![Raiz](/absoluto/caminho.png)\nVeja [[pagina-interna|Rótulo Bonito]] e [[outra-pagina]].\n", "<p><img src=\"assets/forest_plot_iniquidades_sc_2024.png\" alt=\"forest_plot_iniquidades_sc_2024.png\" loading=\"lazy\"> <img src=\"assets/grafico_com_multiplos_underscores.png\" alt=\"Legenda do Gráfico\" loading=\"lazy\"> <img src=\"assets/minha_foto_com_underscore.png\" alt=\"Imagem Padrão\" loading=\"lazy\"> <a href=\"https://example.com/api_v1_path\" target=\"_blank\" rel=\"noopener noreferrer\">meu_link_com_underscore</a> <img src=\"https://cdn.exemplo.com/foto.png\" alt=\"Absoluta\" loading=\"lazy\"> <img src=\"data:image/png;base64,iVBORw0KGgo=\" alt=\"Dados\" loading=\"lazy\"> <img src=\"/absoluto/caminho.png\" alt=\"Raiz\" loading=\"lazy\"> Veja <a href=\"pagina-interna\">Rótulo Bonito</a> e <a href=\"outra-pagina\">outra-pagina</a>.</p>", &[]);
+
+        // caso: cerca-diagrama
+        conferir("```mermaid\ngraph TD\nA --> B\n```\n\n```graph\nA -> B\n```\n\n    sequenceDiagram\n    A->>B: oi\n\nTexto.\n", "<div class=\"code-block-wrapper\"><div class=\"code-block-header\"><span>MERMAID</span><button type=\"button\" class=\"btn-copy-code\" onclick=\"copyCode(this)\">Copiar</button></div><pre><code class=\"language-mermaid\">graph TD\nA --&gt; B</code></pre></div>\n<div class=\"code-block-wrapper\"><div class=\"code-block-header\"><span>GRAPH</span><button type=\"button\" class=\"btn-copy-code\" onclick=\"copyCode(this)\">Copiar</button></div><pre><code class=\"language-graph\">A -&gt; B</code></pre></div>\n<div class=\"code-block-wrapper\"><div class=\"code-block-header\"><span>TEXT</span><button type=\"button\" class=\"btn-copy-code\" onclick=\"copyCode(this)\">Copiar</button></div><pre><code>sequenceDiagram\nA-&gt;&gt;B: oi</code></pre></div>\n<p>Texto.</p>", &[]);
+
+        // caso: listas-aninhadas-e-citacao-longa
+        conferir("- pai\n  - filho indentado\n  - outro filho\n- pai dois\n\n> citação\n> - lista dentro da citação\n> - segundo\n\n1) parêntese não é lista\n2) nem este\n", "<ul>\n<li>pai</li>\n<li>filho indentado</li>\n<li>outro filho</li>\n<li>pai dois</li>\n</ul>\n<blockquote>citação<br>- lista dentro da citação<br>- segundo</blockquote>\n<p>1) parêntese não é lista 2) nem este</p>", &[]);
+
+        // caso: tabela-sem-corpo-e-alinhamentos
+        conferir("| A | B | C |\n| --- | --- | --- |\n\n| X |\n| :---: |\n| 1 |\n", "<div class=\"table-wrapper\"><table><thead><tr><th style=\"text-align:left;\">A</th><th style=\"text-align:left;\">B</th><th style=\"text-align:left;\">C</th></tr></thead><tbody></tbody></table></div>\n<div class=\"table-wrapper\"><table><thead><tr><th style=\"text-align:center;\">X</th></tr></thead><tbody><tr><td style=\"text-align:center;\">1</td></tr></tbody></table></div>", &[]);
+
+        // caso: frontmatter-yaml-variantes
+        conferir("---\ntags: [um, dois]\naninhado: valor: com: muitos: pontos\nnumero: 42\naspas simples: 'valor'\nlista:\n  - item\n---\n\nCorpo.\n", "<p>Corpo.</p>", &[("tags", "[um, dois]"), ("aninhado", "valor: com: muitos: pontos"), ("numero", "42"), ("aspas simples", "valor"), ("lista", "")]);
+
+        // caso: crlf-titulo
+        conferir("linha um\n\n## Título\n\nTexto com **negrito**.", "<p>linha um</p>\n<h2 id=\"titulo\">Título</h2>\n<p>Texto com <strong>negrito</strong>.</p>", &[]);
+
+        conferir_inline(
+            "<b>negrito html</b> e **markdown** e <a href=\"x_y\">link</a>",
+            "<b>negrito html</b> e <strong>markdown</strong> e <a href=\"x_y\">link</a>",
+        );
+        conferir_inline(
+            "`$nao_eh_math$` e $x+1$ e `$*` fim",
+            "<code>$nao_eh_math$</code> e $x+1$ e <code>$*</code> fim",
+        );
+        conferir_inline("a_b_c e _itálico_ e *outro* e **forte** __também__ ~~risco~~ ==marca== [^n1]", "a_b_c e <em>itálico</em> e <em>outro</em> e <strong>forte</strong> <strong>também</strong> <del>risco</del> <mark>marca</mark> <sup class=\"footnote-ref\"><a href=\"#fn-n1\" id=\"fnref-n1\">[n1]</a></sup>");
+        conferir_inline(
+            "sem fechar **negrito e $quase math",
+            "sem fechar **negrito e $quase math",
+        );
+        conferir_inline("![[img.png]] [[pagina|Rótulo]] [txt](http://x.y/c_d) ![alt](foto.png)", "<img src=\"assets/img.png\" alt=\"img.png\" loading=\"lazy\"> <a href=\"pagina\">Rótulo</a> <a href=\"http://x.y/c_d\" target=\"_blank\" rel=\"noopener noreferrer\">txt</a> <img src=\"assets/foto.png\" alt=\"alt\" loading=\"lazy\">");
+        conferir_inline("preço \\$5 e $a\\$b$ fim", "preço \\$5 e $a\\$b$ fim");
+        conferir_inline("", "");
+        conferir_inline(
+            "um *dois **três** quatro* cinco",
+            "um <em>dois <strong>três</strong> quatro</em> cinco",
+        );
+        conferir_inline("==marca com *itálico* dentro== e ~~risco **forte**~~", "<mark>marca com <em>itálico</em> dentro</mark> e <del>risco <strong>forte</strong></del>");
+        conferir_inline("[^a] e [^b:] e texto [link](url \"título\") fim", "<a href=\"url &quot;título&quot;\" target=\"_blank\" rel=\"noopener noreferrer\">^a] e <sup class=\"footnote-ref\"><a href=\"#fn-b:\" id=\"fnref-b:\">[b:]</a></sup> e texto [link</a> fim");
+        conferir_inline("x < y & \"aspas\" 'simples'", "x < y & \"aspas\" 'simples'");
+        conferir_inline(
+            "$\\alpha + \\beta$ e $$não inline$$ aqui",
+            "$\\alpha + \\beta$ e $$não inline$$ aqui",
+        );
+    }
+    #[test]
+    fn analisar_bateria_de_borda() {
+        // caso: cerca-sem-fechar
+        conferir("Antes.\n\n```python\ncodigo sem fechar\nultima linha", "<p>Antes.</p>\n<div class=\"code-block-wrapper\"><div class=\"code-block-header\"><span>PYTHON</span><button type=\"button\" class=\"btn-copy-code\" onclick=\"copyCode(this)\">Copiar</button></div><pre><code class=\"language-python\">codigo sem fechar\nultima linha</code></pre></div>", &[]);
+
+        // caso: math-unica-curta
+        conferir("$$x$$\n", "<div class=\"math-block\">$$x$$</div>", &[]);
+
+        // caso: math-unica-vazia
+        conferir("$$$$\n", "<div class=\"math-block\">$$\n\n$$</div>", &[]);
+
+        // caso: math-unica-6
+        conferir(
+            "$$ab$$\n\nTexto.\n",
+            "<div class=\"math-block\">$$ab$$</div>\n<p>Texto.</p>",
+            &[],
+        );
+
+        // caso: math-bloco-sem-fechar
+        conferir(
+            "$$\nx + y\nultima",
+            "<div class=\"math-block\">$$\nx + y\nultima\n$$</div>",
+            &[],
+        );
+
+        // caso: callout-fim
+        conferir("Texto.\n\n> [!NOTE] Fim\n> corpo final", "<p>Texto.</p>\n<div class=\"callout callout-note\"><div class=\"callout-title\"><span class=\"callout-icon\"><svg viewBox=\"0 0 24 24\" width=\"18\" height=\"18\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z\"/><path d=\"m15 5 4 4\"/></svg></span><span class=\"callout-title-text\">Fim</span></div><div class=\"callout-content\"><p>corpo final</p></div></div>", &[]);
+
+        // caso: callout-titulo-curto-interrogacao
+        conferir("> [!NOTE] Curto? o resto segue\n> Corpo.\n", "<div class=\"callout callout-note\"><div class=\"callout-title\"><span class=\"callout-icon\"><svg viewBox=\"0 0 24 24\" width=\"18\" height=\"18\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z\"/><path d=\"m15 5 4 4\"/></svg></span><span class=\"callout-title-text\">Curto? o resto segue</span></div><div class=\"callout-content\"><p>Corpo.</p></div></div>", &[]);
+
+        // caso: callout-titulo-40
+        conferir("> [!NOTE] Resultado: dados coletados no campo hoje\n> Corpo.\n", "<div class=\"callout callout-note\"><div class=\"callout-title\"><span class=\"callout-icon\"><svg viewBox=\"0 0 24 24\" width=\"18\" height=\"18\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z\"/><path d=\"m15 5 4 4\"/></svg></span><span class=\"callout-title-text\">Resultado: dados coletados no campo hoje</span></div><div class=\"callout-content\"><p>Corpo.</p></div></div>", &[]);
+
+        // caso: callout-titulo-41
+        conferir("> [!NOTE] Resultado: dados coletados no campo hojes\n> Corpo.\n", "<div class=\"callout callout-note\"><div class=\"callout-title\"><span class=\"callout-icon\"><svg viewBox=\"0 0 24 24\" width=\"18\" height=\"18\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z\"/><path d=\"m15 5 4 4\"/></svg></span><span class=\"callout-title-text\">Resultado:</span></div><div class=\"callout-content\"><p>dados coletados no campo hojes Corpo.</p></div></div>", &[]);
+
+        // caso: citacao-fim
+        conferir(
+            "Texto.\n\n> citação um\n> citação dois",
+            "<p>Texto.</p>\n<blockquote>citação um<br>citação dois</blockquote>",
+            &[],
+        );
+
+        // caso: tabela-linha-solta
+        conferir("| A | B |\n| --- | --- |\n| 1 | 2 |\n| solta sem fechar\nTexto depois.\n", "<div class=\"table-wrapper\"><table><thead><tr><th style=\"text-align:left;\">A</th><th style=\"text-align:left;\">B</th></tr></thead><tbody><tr><td style=\"text-align:left;\">1</td><td style=\"text-align:left;\">2</td></tr></tbody></table></div>\n<p>Texto depois.</p>", &[]);
+
+        // caso: tabela-linha-invertida
+        conferir("| A |\n| --- |\nfecha |\nTexto.\n", "<div class=\"table-wrapper\"><table><thead><tr><th style=\"text-align:left;\">A</th></tr></thead><tbody></tbody></table></div>\n<p>fecha | Texto.</p>", &[]);
+
+        // caso: tabela-fim
+        conferir("| A | B |\n| --- | --- |\n| 1 | 2 |", "<div class=\"table-wrapper\"><table><thead><tr><th style=\"text-align:left;\">A</th><th style=\"text-align:left;\">B</th></tr></thead><tbody><tr><td style=\"text-align:left;\">1</td><td style=\"text-align:left;\">2</td></tr></tbody></table></div>", &[]);
+
+        // caso: indentado-com-branco
+        conferir("Texto.\n\n    codigo um\n\n    codigo dois\n\nFim.\n", "<p>Texto.</p>\n<div class=\"code-block-wrapper\"><div class=\"code-block-header\"><span>TEXT</span><button type=\"button\" class=\"btn-copy-code\" onclick=\"copyCode(this)\">Copiar</button></div><pre><code>codigo um\n\ncodigo dois</code></pre></div>\n<p>Fim.</p>", &[]);
+
+        // caso: indentado-intercalado
+        conferir("Texto.\n\n    codigo um\nlinha comum no meio\n    codigo dois\n\nFim.\n", "<p>Texto.</p>\n<div class=\"code-block-wrapper\"><div class=\"code-block-header\"><span>TEXT</span><button type=\"button\" class=\"btn-copy-code\" onclick=\"copyCode(this)\">Copiar</button></div><pre><code>codigo um\nlinha comum no meio\ncodigo dois</code></pre></div>\n<p>Fim.</p>", &[]);
+
+        // caso: indentado-diagrama-solto
+        conferir("Texto.\n\n    codigo um\ngraph TD\n\nFim.\n", "<p>Texto.</p>\n<div class=\"code-block-wrapper\"><div class=\"code-block-header\"><span>TEXT</span><button type=\"button\" class=\"btn-copy-code\" onclick=\"copyCode(this)\">Copiar</button></div><pre><code>codigo um</code></pre></div>\n<p>graph TD</p>\n<p>Fim.</p>", &[]);
+
+        // caso: indentado-fim
+        conferir("Texto.\n\n    codigo final", "<p>Texto.</p>\n<div class=\"code-block-wrapper\"><div class=\"code-block-header\"><span>TEXT</span><button type=\"button\" class=\"btn-copy-code\" onclick=\"copyCode(this)\">Copiar</button></div><pre><code>codigo final</code></pre></div>", &[]);
+
+        // caso: footnote-fim
+        conferir("Texto[^a].\n\n[^a]: nota final\n    continuação indentada", "<p>Texto<sup class=\"footnote-ref\"><a href=\"#fn-a\" id=\"fnref-a\">[a]</a></sup>.</p>\n<section class=\"footnotes\"><hr><ol><li id=\"fn-a\">nota final continuação indentada <a href=\"#fnref-a\" class=\"footnote-backref\">↩</a></li></ol></section>", &[]);
+
+        // caso: lista-espacos-fecha — linha só de espaços (4) fecha a lista
+        // aberta e é consumida por esse ramo: NÃO pode virar bloco de código
+        // indentado vazio na reprocessagem (mira o i += 1 do fecha-lista,
+        // 1326; com *= a linha é relida e o ramo 8.5 a captura como código).
+        conferir(
+            "- item\n    \nDepois.\n",
+            "<ul>\n<li>item</li>\n</ul>\n<p>Depois.</p>",
+            &[],
+        );
+
+        // caso: lista-espacos-fim — idem com a linha de espaços no EOF.
+        conferir("- item\n    ", "<ul>\n<li>item</li>\n</ul>", &[]);
+
+        // caso: indentado-branco-no-fim — bloco indentado seguido de linha
+        // em branco no EOF: a sondagem k do ramo 8.5 para em k == total sem
+        // indexar linhas[k] (mira os < de 1344:29 e 1347:26; com == ou <=
+        // a leitura de linhas[total] estoura).
+        conferir(
+            "Texto.\n\n    codigo\n\n",
+            "<p>Texto.</p>\n<div class=\"code-block-wrapper\"><div class=\"code-block-header\"><span>TEXT</span><button type=\"button\" class=\"btn-copy-code\" onclick=\"copyCode(this)\">Copiar</button></div><pre><code>codigo</code></pre></div>",
+            &[],
+        );
+
+        // caso: indentado-dois-brancos — duas linhas em branco DENTRO do
+        // bloco indentado pertencem ao bloco (a sondagem k pula as duas;
+        // mira 1344:29 > e o laço k += 1 de 1345:27).
+        conferir(
+            "Texto.\n\n    codigo um\n\n\n    codigo dois\n\nFim.\n",
+            "<p>Texto.</p>\n<div class=\"code-block-wrapper\"><div class=\"code-block-header\"><span>TEXT</span><button type=\"button\" class=\"btn-copy-code\" onclick=\"copyCode(this)\">Copiar</button></div><pre><code>codigo um\n\n\ncodigo dois</code></pre></div>\n<p>Fim.</p>",
+            &[],
+        );
+
+        // caso: indentado-comum-ate-o-fim — linhas comuns após o código até
+        // o EOF, sem branco: a sondagem k de 1358:29 para em k == total
+        // sem indexar linhas[k] (com <= estoura).
+        conferir(
+            "Texto.\n\n    codigo\nlinha comum\noutra comum",
+            "<p>Texto.</p>\n<div class=\"code-block-wrapper\"><div class=\"code-block-header\"><span>TEXT</span><button type=\"button\" class=\"btn-copy-code\" onclick=\"copyCode(this)\">Copiar</button></div><pre><code>codigo</code></pre></div>\n<p>linha comum outra comum</p>",
+            &[],
+        );
+
+        // caso: indentado-duas-comuns — duas linhas comuns seguidas após o
+        // código, sem indentada depois: o bloco fecha na primeira (a
+        // sondagem k de 1363:27 precisa ANDAR até o branco; com -= ela
+        // volta e acha a linha de código anterior como “indentada depois”).
+        conferir(
+            "Texto.\n\n    codigo\nlinha um\nlinha dois\n\nFim.\n",
+            "<p>Texto.</p>\n<div class=\"code-block-wrapper\"><div class=\"code-block-header\"><span>TEXT</span><button type=\"button\" class=\"btn-copy-code\" onclick=\"copyCode(this)\">Copiar</button></div><pre><code>codigo</code></pre></div>\n<p>linha um linha dois</p>\n<p>Fim.</p>",
+            &[],
+        );
+    }
 }
