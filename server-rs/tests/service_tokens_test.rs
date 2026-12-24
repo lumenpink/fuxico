@@ -474,6 +474,129 @@ fn escrita_sobe_arquivo_e_admin_alcanca_o_painel() {
     assert_eq!(legado.status, 200, "ficha mestra em /list");
 }
 
+#[test]
+fn gist_e_painel_por_token_de_servico_respeitam_escopo() {
+    let srv = sobe_rs("gist-escopo", &[]);
+
+    // files.write publica gist pela API; files.read recebe 403.
+    let (_, tok_escrita) = cria_token(srv.porta, "gisteiro", &["files.write"]);
+    let corpo = br#"{"files":{"nota.txt":"oi do token"}}"#;
+    let gist = pedido(
+        srv.porta,
+        "POST",
+        "/api/gist",
+        &[("Authorization", &format!("Bearer {tok_escrita}")), JSON_CT],
+        corpo,
+    );
+    assert_eq!(gist.status, 200, "gist com files.write: {}", gist.texto());
+    assert!(gist.texto().contains("\"slug\""), "resposta do gist");
+
+    let (_, tok_leitura) = cria_token(srv.porta, "espectador", &["files.read"]);
+    let negado = pedido(
+        srv.porta,
+        "POST",
+        "/api/gist",
+        &[("Authorization", &format!("Bearer {tok_leitura}")), JSON_CT],
+        corpo,
+    );
+    assert_eq!(
+        negado.status,
+        403,
+        "gist com files.read: {}",
+        negado.texto()
+    );
+
+    // A exceção do gist é só do POST: GET /api/gist com files.write
+    // cai na regra geral do painel (admin) e recebe 403 — não o 404
+    // de endpoint inexistente.
+    let gist_get = pedido(
+        srv.porta,
+        "GET",
+        "/api/gist",
+        &[("Authorization", &format!("Bearer {tok_escrita}"))],
+        b"",
+    );
+    assert_eq!(
+        gist_get.status, 403,
+        "GET /api/gist com files.write: {}",
+        gist_get.texto()
+    );
+
+    // files.write não administra o painel: POST /api/users é 403,
+    // não criação de usuária.
+    let usuarios = pedido(
+        srv.porta,
+        "POST",
+        "/api/users",
+        &[("Authorization", &format!("Bearer {tok_escrita}")), JSON_CT],
+        br#"{"username":"intrusa","role":"member"}"#,
+    );
+    assert_eq!(
+        usuarios.status,
+        403,
+        "files.write em POST /api/users: {}",
+        usuarios.texto()
+    );
+}
+
+/// Como `roda_cli`, mas devolve o código de saída do processo.
+fn roda_cli_codigo(dados: &PathBuf, tokens_db: &PathBuf, args: &[&str]) -> (i32, String) {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_fuxico-server-rs"));
+    cmd.args(args)
+        .env("FUXICO_DATA_DIR", dados)
+        .env("FUXICO_TOKENS_DB_PATH", tokens_db)
+        .env("FUXICO_RS_ADDR", format!("127.0.0.1:{}", porta_livre()))
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut filho = cmd.spawn().expect("roda a CLI");
+    let limite = Instant::now() + Duration::from_secs(10);
+    loop {
+        match filho.try_wait().unwrap() {
+            Some(status) => {
+                let out = filho.wait_with_output().unwrap();
+                let mut texto = String::from_utf8_lossy(&out.stdout).into_owned();
+                texto.push_str(&String::from_utf8_lossy(&out.stderr));
+                return (status.code().unwrap_or(-1), texto);
+            }
+            None => {
+                if Instant::now() > limite {
+                    let _ = filho.kill();
+                    let _ = filho.wait();
+                    return (-1, "CLI não terminou (subiu o servidor?)".to_string());
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        }
+    }
+}
+
+#[test]
+fn cli_recusa_validade_zero_na_borda() {
+    let base = std::env::temp_dir().join(format!("fuxico-rs-tokens91-cli0-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&base).unwrap();
+    let dados = base.join("dados");
+    let tokens_db = base.join("tokens.sqlite");
+
+    // Validade 0 é recusa de uso da CLI (código 2), não chega ao
+    // núcleo: quem distingue é o filtro da borda do binário.
+    let (codigo, saida) = roda_cli_codigo(
+        &dados,
+        &tokens_db,
+        &["tokens", "create", "lumen", "zero", "files.read", "0"],
+    );
+    assert_eq!(codigo, 2, "validade zero: {saida}");
+    assert!(
+        saida.contains("validade_dias"),
+        "mensagem da recusa: {saida}"
+    );
+
+    // E nada foi criado.
+    let (ok, saida) = roda_cli(&dados, &tokens_db, &["tokens", "list", "lumen"]);
+    assert!(ok, "CLI list: {saida}");
+    assert!(!saida.contains("zero"), "nada criado: {saida}");
+}
+
 /// Roda a CLI de emergência do binário com um teto de tempo: se o
 /// binário subir o servidor em vez de executar o subcomando, o
 /// processo é morto e o teste falha.
