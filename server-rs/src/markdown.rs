@@ -3512,6 +3512,9 @@ mod tests {
         assert_eq!(tirar_tags("a <!-- comentario --> b"), "a  b");
         // Bloco `<? ?>` idem.
         assert_eq!(tirar_tags("a <?php echo 1; ?> b"), "a  b");
+        // O `<?` fora do índice 2: a busca do `?>` parte de i + 2 (com
+        // i * 2 a base muda e o pouso cai um byte antes, no '>').
+        assert_eq!(tirar_tags("ab <?php x ?> y"), "ab  y");
         // `>` dentro de aspas não fecha a tag.
         assert_eq!(tirar_tags("<a href=\"x>y\">z"), "z");
         assert_eq!(tirar_tags("<a href='x>y'>z"), "z");
@@ -3616,14 +3619,17 @@ mod tests {
                 ..base.clone()
             },
         );
+        // A asserção é na tag <html> inteira: o CSS do molde cita os
+        // dois temas em seletores, então um contains solto de
+        // data-theme="acad" passaria até com o tema trocado.
         assert!(
-            acad.contains("data-theme=\"acad\""),
+            acad.contains("<html lang=\"pt-BR\" data-theme=\"acad\">"),
             "tema acad: {acad:.80}"
         );
         assert!(acad.contains("<h1 id=\"titulo\">Título</h1>"));
         let zine = renderizar_pagina("# Título\n\nTexto.", &base);
         assert!(
-            zine.contains("data-theme=\"zine\""),
+            zine.contains("<html lang=\"pt-BR\" data-theme=\"zine\">"),
             "tema zine: {zine:.80}"
         );
         assert!(zine.contains("2025-01-01 00:00:00"));
