@@ -22,3 +22,7 @@ ureq = { version = "3.4", default-features = false, features = ["rustls"] }
 # joaju-planilhas, consumida só do registro da Gambi (registro `lumen`
 # em .cargo/config.toml), nunca do crates.io.
 joaju-planilhas = { version = "=0.1.0-dev.4", registry = "lumen" }
+# Tokens de serviço da Forma Tulipa de Autenticar (#91): a crate
+# cara-cracha (módulo tokens, features padrão sqlite + axum),
+# consumida só do registro da Gambi, nunca do crates.io.
+cara-cracha = { version = "=0.1.0-dev.1", registry = "lumen" }

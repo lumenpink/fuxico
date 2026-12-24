@@ -153,7 +153,7 @@ const JSON_CT: (&str, &str) = ("Content-Type", "application/json");
 
 struct Servidor {
     porta: u16,
-    dados: PathBuf,
+    _dados: PathBuf,
     _g: Guarda,
 }
 
@@ -178,7 +178,7 @@ fn sobe_rs(rotulo: &str, extras: &[(&str, &str)]) -> Servidor {
     espera_pronto(porta, "server-rs");
     Servidor {
         porta,
-        dados,
+        _dados: dados,
         _g: g,
     }
 }
@@ -206,9 +206,8 @@ fn cria_token(porta: u16, nome: &str, escopos: &[&str]) -> (String, String) {
         .map(|e| format!("\"{e}\""))
         .collect::<Vec<_>>()
         .join(",");
-    let corpo = format!(
-        "{{\"nome\":\"{nome}\",\"escopos\":[{escopos_json}],\"validade_dias\":30}}"
-    );
+    let corpo =
+        format!("{{\"nome\":\"{nome}\",\"escopos\":[{escopos_json}],\"validade_dias\":30}}");
     let r = pedido(
         porta,
         "POST",
@@ -384,11 +383,7 @@ fn ciclo_criar_usar_revogar_401() {
         &[("Authorization", &format!("Bearer {token}"))],
         b"",
     );
-    assert_eq!(
-        depois.status, 401,
-        "uso após revogar: {}",
-        depois.texto()
-    );
+    assert_eq!(depois.status, 401, "uso após revogar: {}", depois.texto());
 }
 
 #[test]
@@ -437,7 +432,12 @@ fn escrita_sobe_arquivo_e_admin_alcanca_o_painel() {
         &[("Authorization", &format!("Bearer {tok_escrita}"))],
         b"",
     );
-    assert_eq!(stats.status, 403, "escrita em /api/stats: {}", stats.texto());
+    assert_eq!(
+        stats.status,
+        403,
+        "escrita em /api/stats: {}",
+        stats.texto()
+    );
 
     // admin alcança o painel: /api/me como administradora e stats.
     let (_, tok_admin) = cria_token(srv.porta, "automacao-admin", &["admin"]);
@@ -550,12 +550,11 @@ fn cli_de_emergencia_cria_usa_e_revoga_na_mesma_loja() {
     assert!(!saida.contains(&token), "CLI list não exibe o token");
 
     // O servidor, com a mesma loja configurada, aceita o token.
+    // (Rótulo diferente do da base da CLI: `sobe_rs` apaga a pasta
+    // de dados do rótulo ao subir, e a base da CLI é vizinha.)
     let srv = sobe_rs(
-        "cli",
-        &[(
-            "FUXICO_TOKENS_DB_PATH",
-            tokens_db.to_str().unwrap(),
-        )],
+        "cli-srv",
+        &[("FUXICO_TOKENS_DB_PATH", tokens_db.to_str().unwrap())],
     );
     let uso = pedido(
         srv.porta,
@@ -577,7 +576,8 @@ fn cli_de_emergencia_cria_usa_e_revoga_na_mesma_loja() {
         b"",
     );
     assert_eq!(
-        depois.status, 401,
+        depois.status,
+        401,
         "token revogado pela CLI: {}",
         depois.texto()
     );
