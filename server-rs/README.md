@@ -289,6 +289,70 @@ pasta de arquivos:
   array e o `htmlspecialchars` estoura sob `strict_types`); o
   porte renderiza o id como texto em vez de quebrar.
 
+Da adoção Cara-Crachá (#91, tokens de serviço — **não** é paridade
+com o PHP: é a camada nova da Forma Tulipa de Autenticar, que o PHP
+não implementa), o server-rs passa a ser dono dos seus tokens de
+serviço pela crate compartilhada:
+
+- A dependência é `cara-cracha = { version = "=0.1.0-dev.1", registry = "lumen" }`,
+  consumida **só do registro da Gambi** (o mesmo `[registries.lumen]`
+  da `joaju-planilhas`), com as features padrão `sqlite` e `axum`.
+  O serviço é `fuxico` e o prefixo dos tokens é `fuxi_svc_`.
+- O catálogo de escopos é declarado no código (`catalogo_servico`)
+  e publicado em `GET /api/service-tokens/catalog`:
+
+  | Escopo | Risco | O que permite no Fuxico |
+  | --- | --- | --- |
+  | `files.read` | leitura | `GET /list` (a lista rustypaste de arquivos) |
+  | `files.write` | escrita | `POST /` (upload de arquivo, doc, gist ou encurtamento) e `POST /api/gist` |
+  | `admin` | admin | tudo o que os dois anteriores permitem, mais o painel de APIs: usuárias, itens (listar/editar/excluir, inclusive em massa), estatísticas e `GET /api/me` como administradora |
+
+  Nenhum escopo aceita restrição (`restricoes: []`): o Fuxico não
+  tem ACL por recurso para credenciais gerais — o capability por
+  item é o X-Token do item, que **não** é token de serviço e segue
+  intocado. Declarar restrição sem aplicá-la seria mentir no
+  catálogo.
+- Gestão: as rotas do contrato (`GET/POST /api/service-tokens`,
+  `DELETE /api/service-tokens/{id}`, `GET /api/service-tokens/catalog`)
+  e a página `GET /tokens` vêm do adaptador axum da crate, montadas
+  na raiz por `merge` — a Web UI atual não muda em nada. A gestão
+  usa a sessão da Authelia (`Remote-User`/`Remote-Groups`, grupo
+  admin `admin`) e as identidades de serviço gerenciáveis por admin
+  são `blau` e `agy`, declaradas no código.
+- Armazenamento: o adaptador SQLite da crate, nas tabelas
+  `cara_cracha_*`. O lugar é configuração do app: por padrão, o
+  **mesmo** `fuxico.sqlite` da pasta de dados (as tabelas da crate
+  coexistem com as do Fuxico, como o desenho da crate prevê);
+  `FUXICO_TOKENS_DB_PATH` aponta outro arquivo quando presente.
+- Validação local: um segundo núcleo da crate sobre a **mesma**
+  loja confere os tokens no `resolve_auth`, **antes** das fichas
+  legadas. Token com o prefixo `fuxi_svc_` é audiência do Fuxico:
+  válido vira identidade de máquina com os escopos do token;
+  inválido, expirado ou revogado **não cai** para ficha mestre nem
+  usuária — é 401 nas superfícies privadas, sem fallback. Token
+  válido fora do escopo exigido é 403. Cada uso autenticado de
+  token de serviço é registrado pela auditoria da crate (rota e
+  alvo; nunca o token).
+- O que **não** muda: as fichas humanas (`FUXICO_AUTH_TOKENS` e a
+  tabela `users`, com os papéis `admin`/`member`), o X-Token por
+  item, o segredo próprio da integração Mocambo
+  (`FUXICO_MOCAMBO_SECRET` — a API `api/mocambo/*` segue com a
+  validação dela, fora dos escopos) e nenhuma rota, corpo ou
+  status do PHP.
+- CLI de emergência no host, sobre a mesma loja e o mesmo
+  catálogo (o binário do servidor, sem subir o HTTP):
+  `fuxico-server-rs tokens list <dona>`,
+  `fuxico-server-rs tokens create <dona> <nome> <escopos-separados-por-vírgula> <validade_dias>`
+  (imprime o token em claro **uma única vez**, nesta saída) e
+  `fuxico-server-rs tokens revoke <dona> <id>`.
+- Prova: `tests/service_tokens_test.rs` sobe o server-rs real e
+  faz o ciclo do aceite — criar pela API de gestão (com sessão
+  Authelia simulada por cabeçalhos) → usar o token em `GET /list`
+  e no upload → revogar → o uso seguinte é 401; catálogo
+  respondendo com os três escopos; token fora de escopo com 403;
+  e a suíte de paridade inteira segue verde (a interface do PHP
+  intacta).
+
 Fora desta fatia (respondem 501 até a fatia própria):
 `POST /api/git` e Git HTTP (#81) e busca remota
 (`remote`/`fetch`, resenha).
@@ -305,7 +369,8 @@ Configuração pelas mesmas variáveis do PHP (`FUXICO_PUBLIC_MODE`,
 `FUXICO_DATA_DIR`, `FUXICO_BASE_URL`, `FUXICO_SLUG_LENGTH`,
 `FUXICO_SECRET_SLUG_LENGTH`, `FUXICO_MOCAMBO_SECRET`,
 `FUXICO_MOCAMBO_STREAM_BASE_URL`, `FUXICO_JOAJU_URL`,
-`FUXICO_DISABLE_PLANILHA`), mais `FUXICO_RS_ADDR`.
+`FUXICO_DISABLE_PLANILHA`), mais `FUXICO_RS_ADDR` e
+`FUXICO_TOKENS_DB_PATH` (#91).
 
 Testes:
 

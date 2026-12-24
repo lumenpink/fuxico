@@ -28,12 +28,18 @@ use axum::{
     response::{IntoResponse, Response},
     Router,
 };
+use cara_cracha::tokens::{
+    axum_adapter::{self, ConfigGestao},
+    sqlite::LojaSqlite,
+    Catalogo, ConfigServico, CriarToken, EntropiaSO, Escopo, RelogioSistema, Risco, ServicoTokens,
+    Verificacao,
+};
 use db::{Db, FiltroItens, Item, NovoItem, UsuarioCompleto};
 use proto::Formulario;
 use rand::Rng;
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Configuração vinda do ambiente, com os mesmos nomes e padrões do PHP
@@ -54,6 +60,10 @@ pub struct Config {
     pub data_dir: PathBuf,
     /// `data/fuxico.sqlite` dentro da pasta de dados.
     pub db_path: PathBuf,
+    /// `FUXICO_TOKENS_DB_PATH` — onde fica a loja de tokens de
+    /// serviço da crate cara-cracha (#91); padrão: o mesmo
+    /// `fuxico.sqlite` da pasta de dados (tabelas `cara_cracha_*`).
+    pub tokens_db_path: PathBuf,
     /// `data/files` dentro da pasta de dados.
     pub files_dir: PathBuf,
     /// `FUXICO_BASE_URL` — base fixa, quando configurada.
@@ -103,6 +113,11 @@ impl Config {
                     .unwrap_or_else(|| PathBuf::from("data"))
             });
         let db_path = data_dir.join("fuxico.sqlite");
+        let tokens_db_path = std::env::var("FUXICO_TOKENS_DB_PATH")
+            .ok()
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| db_path.clone());
         let files_dir = data_dir.join("files");
         let base_url = std::env::var("FUXICO_BASE_URL")
             .ok()
@@ -134,6 +149,7 @@ impl Config {
             addr,
             data_dir,
             db_path,
+            tokens_db_path,
             files_dir,
             base_url,
             slug_len,
@@ -374,66 +390,102 @@ fn ficha_aceita(fichas: &[String], token: &str) -> bool {
     !token.is_empty() && fichas.iter().any(|t| t == token)
 }
 
-/// Quem chamou, no formato do `App::resolveAuth` do PHP.
+/// Quem chamou, no formato do `App::resolveAuth` do PHP — mais a
+/// identidade de máquina da Cara-Crachá (#91) quando quem chamou é
+/// um token de serviço.
 struct Quem {
     role: String,
     user_id: Option<String>,
     username: String,
     is_master: bool,
+    /// Token de serviço verificado pela crate; `None` nas fichas
+    /// legadas (mestre e usuárias da tabela `users`).
+    servico: Option<cara_cracha::tokens::TokenVerificado>,
 }
 
-/// Espelho do `resolveAuth`: Authorization, ou `token` do formulário/
-/// query quando o cabeçalho falta ou vem vazio; prefixo `Bearer `
-/// removido; ficha mestre primeiro, depois a tabela `users`.
-fn resolve_auth(
-    cfg: &Config,
-    db: &Db,
-    headers: &HeaderMap,
-    form: &Formulario,
-    query: &HashMap<String, String>,
-) -> Option<Quem> {
-    let mut token: Option<String> = headers
-        .get(header::AUTHORIZATION)
-        .and_then(|v| v.to_str().ok())
-        .map(|s| s.to_string());
-    if token
-        .as_deref()
-        .map(|t| t.trim().is_empty())
-        .unwrap_or(true)
-    {
-        token = form
-            .get("token")
-            .map(|s| s.to_string())
-            .or_else(|| query.get("token").cloned());
+impl Quem {
+    /// O chamador é um token de serviço com o escopo dado? O escopo
+    /// `admin` implica todos os outros (desenho do #91). Fichas
+    /// legadas não têm escopo de serviço: `false` sempre.
+    fn tem_escopo(&self, escopo: &str) -> bool {
+        match &self.servico {
+            Some(v) => v.tem_escopo(escopo) || v.tem_escopo("admin"),
+            None => false,
+        }
     }
-    let token = token?;
-    let token = token.trim();
-    let token = token
-        .strip_prefix("Bearer ")
-        .map(|r| r.trim())
-        .unwrap_or(token);
-    if token.is_empty() {
-        return None;
-    }
-    if ficha_aceita(&cfg.auth_tokens, token) {
-        return Some(Quem {
-            role: "admin".into(),
-            user_id: None,
-            username: "mestre".into(),
-            is_master: true,
-        });
-    }
-    db.find_user_by_token(token).map(|u| Quem {
-        role: u.role,
-        user_id: Some(u.id),
-        username: u.username,
-        is_master: false,
-    })
 }
+
+// ---------- Cara-Crachá: tokens de serviço (#91) ----------
+
+/// Prefixo dos tokens de serviço do Fuxico: quem apresenta um
+/// token com este prefixo está falando com a audiência do Fuxico —
+/// válido ou 401, sem fallback para as fichas legadas.
+pub const PREFIXO_TOKEN_SERVICO: &str = "fuxi_svc_";
+
+/// O serviço de tokens do Fuxico sobre o adaptador SQLite da crate.
+type ServicoFuxico = ServicoTokens<LojaSqlite, EntropiaSO, RelogioSistema>;
+
+/// O catálogo de escopos do Fuxico, declarado no código e publicado
+/// em `GET /api/service-tokens/catalog` (desenho do #91 no README).
+/// Nenhum escopo aceita restrição: o Fuxico não tem ACL por recurso
+/// para credenciais gerais — o capability por item é o X-Token do
+/// item, que não é token de serviço.
+pub fn catalogo_servico() -> Catalogo {
+    Catalogo::novo(
+        "fuxico",
+        vec![
+            Escopo {
+                id: "files.read".into(),
+                rotulo: "Ler e listar arquivos".into(),
+                descricao: "Lê a lista de arquivos do Fuxico (GET /list).".into(),
+                risco: Risco::Leitura,
+                restricoes: Vec::new(),
+            },
+            Escopo {
+                id: "files.write".into(),
+                rotulo: "Enviar e publicar arquivos".into(),
+                descricao: "Envia arquivos, documentos e gists e encurta URLs \
+                            (POST / e POST /api/gist)."
+                    .into(),
+                risco: Risco::Escrita,
+                restricoes: Vec::new(),
+            },
+            Escopo {
+                id: "admin".into(),
+                rotulo: "Administração completa".into(),
+                descricao: "Tudo o que os demais escopos permitem, mais as APIs \
+                            do painel: usuárias, itens, estatísticas e \
+                            GET /api/me como administradora."
+                    .into(),
+                risco: Risco::Admin,
+                restricoes: Vec::new(),
+            },
+        ],
+    )
+    .expect("catálogo de escopos do Fuxico é válido")
+}
+
+fn config_servico() -> ConfigServico {
+    ConfigServico::nova(PREFIXO_TOKEN_SERVICO, catalogo_servico())
+        .expect("configuração de serviço do Fuxico é válida")
+}
+
+fn novo_servico(loja: LojaSqlite) -> ServicoFuxico {
+    ServicoTokens::novo(config_servico(), loja, EntropiaSO, RelogioSistema)
+}
+
+/// Identidades de serviço que uma sessão admin pode gerenciar pela
+/// API de gestão (regra 9 do contrato: admin gerencia identidades
+/// de serviço, nunca tokens de outras humanas).
+const IDENTIDADES_SERVICO: [&str; 2] = ["blau", "agy"];
 
 struct Estado {
     cfg: Config,
     db: Db,
+    /// Núcleo local da Cara-Crachá sobre a mesma loja da gestão:
+    /// valida os tokens de serviço no `resolve_auth` e registra os
+    /// usos na auditoria da crate.
+    tokens: Mutex<ServicoFuxico>,
 }
 
 impl Estado {
@@ -469,6 +521,87 @@ impl Estado {
                 .join("repos")
                 .join(format!("{}.git", item.slug)),
         );
+    }
+
+    /// Espelho do `resolveAuth` do PHP, com o ramo da Cara-Crachá
+    /// (#91) na frente: Authorization, ou `token` do formulário/
+    /// query quando o cabeçalho falta ou vem vazio; prefixo
+    /// `Bearer ` removido. Token com o prefixo do Fuxico é
+    /// audiência nossa e decide aqui — válido vira identidade de
+    /// máquina com os escopos do token (e o uso entra na auditoria
+    /// da crate, com a rota); inválido, expirado ou revogado é
+    /// `None` (401 na borda), **sem** cair para ficha mestre ou
+    /// usuária. Sem o prefixo, vale o legado: ficha mestre primeiro,
+    /// depois a tabela `users`.
+    fn resolve_auth(
+        &self,
+        headers: &HeaderMap,
+        form: &Formulario,
+        query: &HashMap<String, String>,
+        rota: &str,
+    ) -> Option<Quem> {
+        let cfg = &self.cfg;
+        let db = &self.db;
+        let mut token: Option<String> = headers
+            .get(header::AUTHORIZATION)
+            .and_then(|v| v.to_str().ok())
+            .map(|s| s.to_string());
+        if token
+            .as_deref()
+            .map(|t| t.trim().is_empty())
+            .unwrap_or(true)
+        {
+            token = form
+                .get("token")
+                .map(|s| s.to_string())
+                .or_else(|| query.get("token").cloned());
+        }
+        let token = token?;
+        let token = token.trim();
+        let token = token
+            .strip_prefix("Bearer ")
+            .map(|r| r.trim())
+            .unwrap_or(token);
+        if token.is_empty() {
+            return None;
+        }
+        if token.starts_with(PREFIXO_TOKEN_SERVICO) {
+            let mut servico = self.tokens.lock().ok()?;
+            return match servico.verificar(token) {
+                Ok(Verificacao::Valido(v)) => {
+                    let _ = servico.registrar_acesso(&v, rota, None);
+                    let role = if v.tem_escopo("admin") {
+                        "admin"
+                    } else {
+                        "service"
+                    };
+                    Some(Quem {
+                        role: role.into(),
+                        user_id: None,
+                        username: v.dona.clone(),
+                        is_master: false,
+                        servico: Some(v),
+                    })
+                }
+                _ => None,
+            };
+        }
+        if ficha_aceita(&cfg.auth_tokens, token) {
+            return Some(Quem {
+                role: "admin".into(),
+                user_id: None,
+                username: "mestre".into(),
+                is_master: true,
+                servico: None,
+            });
+        }
+        db.find_user_by_token(token).map(|u| Quem {
+            role: u.role,
+            user_id: Some(u.id),
+            username: u.username,
+            is_master: false,
+            servico: None,
+        })
     }
 
     /// `App::purgeExpired` do PHP: roda no começo de todo pedido.
@@ -521,13 +654,23 @@ async fn upload(
             .and_then(|v| v.to_str().ok()),
         corpo,
     );
-    let auth = resolve_auth(cfg, &st.db, headers, &form, query);
+    let auth = st.resolve_auth(headers, &form, query, "POST /");
     if !cfg.public_mode && auth.is_none() {
         return Resp::texto_charset(
             StatusCode::UNAUTHORIZED,
             "401 Unauthorized: Ficha ou token de acesso inválido ou ausente. Esta instância é privada. Envie o token via 'Authorization: Bearer <token>' ou use 'fux -t <ficha>'.\n",
         )
         .into_response();
+    }
+    // Token de serviço sem o escopo de escrita: 403 (#91).
+    if let Some(a) = &auth {
+        if a.servico.is_some() && !a.tem_escopo("files.write") {
+            return Resp::texto_charset(
+                StatusCode::FORBIDDEN,
+                "403 Forbidden: token de serviço fora do escopo files.write.\n",
+            )
+            .into_response();
+        }
     }
     let user_id = auth.as_ref().and_then(|a| a.user_id.clone());
 
@@ -1446,7 +1589,7 @@ async fn list_any(
         return item_404(lang, &headers);
     }
     let form = Formulario::default();
-    let auth = resolve_auth(&st.cfg, &st.db, &headers, &form, &q);
+    let auth = st.resolve_auth(&headers, &form, &q, "GET /list");
     let Some(auth) = auth else {
         return Resp::nova(
             StatusCode::UNAUTHORIZED,
@@ -1455,6 +1598,19 @@ async fn list_any(
         )
         .into_response();
     };
+    // Token de serviço sem o escopo de leitura: 403 (#91).
+    if auth.servico.is_some() && !auth.tem_escopo("files.read") {
+        return Resp::nova(
+            StatusCode::FORBIDDEN,
+            "application/json; charset=UTF-8",
+            json_erro(
+                "Forbidden",
+                "403 Proibido: token de serviço fora do escopo files.read.",
+            )
+            .into_bytes(),
+        )
+        .into_response();
+    }
     let filtro = if auth.role == "member" {
         auth.user_id.as_deref()
     } else {
@@ -2164,7 +2320,8 @@ async fn tratar_api(
             .and_then(|v| v.to_str().ok()),
         corpo,
     );
-    let auth = resolve_auth(cfg, db, headers, &form, query);
+    let rota_auth = format!("{method} /api/{endpoint}");
+    let auth = st.resolve_auth(headers, &form, query, &rota_auth);
 
     // Integração Mocambo: antes do portão de autenticação comum, com
     // a validação própria (fail-closed) do contrato #64/#65/#67.
@@ -2183,6 +2340,33 @@ async fn tratar_api(
         );
     }
     let eh_admin = auth.as_ref().map(|a| a.role == "admin").unwrap_or(false);
+
+    // Token de serviço nas APIs do painel (#91): `/api/me` vale
+    // para qualquer token válido; `POST /api/gist` pede
+    // `files.write`; todo o resto pede `admin`. Fora disso é 403 —
+    // as guardas por endpoint abaixo seguem valendo para as fichas
+    // legadas, sem mudança de comportamento.
+    if let Some(a) = &auth {
+        if a.servico.is_some() {
+            let permitido = if endpoint == "me" {
+                true
+            } else if endpoint == "gist" && *method == Method::POST {
+                a.tem_escopo("files.write")
+            } else {
+                a.tem_escopo("admin")
+            };
+            if !permitido {
+                return json_resp(
+                    StatusCode::FORBIDDEN,
+                    json_erro(
+                        "Forbidden",
+                        "403 Proibido: token de serviço fora do escopo exigido.",
+                    ),
+                    true,
+                );
+            }
+        }
+    }
 
     if endpoint == "me" && *method == Method::GET {
         return match &auth {
@@ -4279,7 +4463,8 @@ async fn fallback(
     // DELETE rustypaste: X-Token do item, ficha mestre ou usuária dona.
     if method == Method::DELETE {
         let form = Formulario::default();
-        let auth = resolve_auth(&st.cfg, &st.db, &headers, &form, &q);
+        let rota_auth = format!("DELETE /{slug}");
+        let auth = st.resolve_auth(&headers, &form, &q, &rota_auth);
         let token_cru = headers
             .get(header::AUTHORIZATION)
             .and_then(|v| v.to_str().ok())
@@ -4542,12 +4727,116 @@ async fn fallback(
 
 pub fn app(cfg: Config) -> Router {
     let db = Db::new(cfg.db_path.clone());
-    let estado = Arc::new(Estado { cfg, db });
-    Router::new()
+    // Cara-Crachá (#91): duas instâncias do núcleo sobre a mesma
+    // loja — uma para o adaptador axum da gestão (rotas do contrato
+    // e página `/tokens`, montadas na raiz por merge), outra para a
+    // validação local no `resolve_auth`.
+    let loja = LojaSqlite::abrir(&cfg.tokens_db_path)
+        .expect("server-rs: abrindo a loja de tokens Cara-Crachá");
+    let gestao = ConfigGestao::nova(IDENTIDADES_SERVICO.iter().map(|s| s.to_string()).collect());
+    let rotas_tokens = axum_adapter::rotas(gestao, novo_servico(loja.clone()));
+    let estado = Arc::new(Estado {
+        cfg,
+        db,
+        tokens: Mutex::new(novo_servico(loja)),
+    });
+    // O merge pede os dois lados sem estado pendente: o roteador
+    // principal recebe o estado antes, e o das rotas da crate já
+    // traz o dele do adaptador.
+    let principal = Router::new()
         .route("/", axum::routing::any(raiz_any))
         .route("/list", axum::routing::any(list_any))
         .fallback(fallback)
-        .with_state(estado)
+        .with_state(estado);
+    principal.merge(rotas_tokens)
+}
+
+/// CLI de emergência de tokens de serviço (#91, regra 10 do
+/// contrato): roda no binário do servidor, sem subir o HTTP, sobre
+/// a mesma loja e o mesmo catálogo da gestão web. Devolve o código
+/// de saída do processo.
+///
+/// - `tokens list <dona>` — metadados dos tokens da dona.
+/// - `tokens create <dona> <nome> <escopos-csv> <validade_dias>` —
+///   cria e imprime o token em claro **uma única vez**, nesta saída.
+/// - `tokens revoke <dona> <id>` — revoga (idempotente).
+pub fn tokens_cli(cfg: &Config, args: &[String]) -> i32 {
+    let loja = match LojaSqlite::abrir(&cfg.tokens_db_path) {
+        Ok(l) => l,
+        Err(e) => {
+            eprintln!("tokens: {e}");
+            return 1;
+        }
+    };
+    let mut servico = novo_servico(loja);
+    let args: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
+    match args.as_slice() {
+        ["list", dona] => match servico.listar(dona) {
+            Ok(lista) => {
+                for info in &lista {
+                    println!(
+                        "id: {} nome: {} escopos: {} criado_em: {} expira_em: {} revogado: {}",
+                        info.id,
+                        info.nome,
+                        info.escopos.join(","),
+                        info.criado_em,
+                        info.expira_em,
+                        info.revogado
+                    );
+                }
+                0
+            }
+            Err(e) => {
+                eprintln!("tokens list: {e}");
+                1
+            }
+        },
+        ["create", dona, nome, escopos, dias] => {
+            let Some(dias) = dias.parse::<u32>().ok().filter(|d| *d > 0) else {
+                eprintln!("tokens create: validade_dias deve ser um inteiro positivo");
+                return 2;
+            };
+            let escopos: Vec<String> = escopos
+                .split(',')
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect();
+            match servico.criar(CriarToken {
+                dona: dona.to_string(),
+                nome: nome.to_string(),
+                escopos,
+                restricoes: Vec::new(),
+                validade_dias: dias,
+            }) {
+                Ok(criado) => {
+                    println!("id: {}", criado.info.id);
+                    println!("token: {}", criado.token);
+                    0
+                }
+                Err(e) => {
+                    eprintln!("tokens create: {e}");
+                    1
+                }
+            }
+        }
+        ["revoke", dona, id] => match servico.revogar(dona, id) {
+            Ok(()) => {
+                println!("revogado: {id}");
+                0
+            }
+            Err(e) => {
+                eprintln!("tokens revoke: {e}");
+                1
+            }
+        },
+        _ => {
+            eprintln!(
+                "uso: fuxico-server-rs tokens <list <dona> | create <dona> <nome> \
+                 <escopos-csv> <validade_dias> | revoke <dona> <id>>"
+            );
+            2
+        }
+    }
 }
 
 #[cfg(test)]
@@ -4563,6 +4852,7 @@ mod tests {
             addr: "127.0.0.1:0".to_string(),
             data_dir: PathBuf::from("/tmp/fuxico-rs-testes"),
             db_path: PathBuf::from("/tmp/fuxico-rs-testes/fuxico.sqlite"),
+            tokens_db_path: PathBuf::from("/tmp/fuxico-rs-testes/fuxico.sqlite"),
             files_dir: PathBuf::from("/tmp/fuxico-rs-testes/files"),
             base_url: None,
             slug_len: 5,
