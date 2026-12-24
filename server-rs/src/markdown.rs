@@ -2990,4 +2990,72 @@ mod tests {
             "$\\alpha + \\beta$ e $$não inline$$ aqui",
         );
     }
+    #[test]
+    fn analisar_bateria_de_borda() {
+        // caso: cerca-sem-fechar
+        conferir("Antes.\n\n```python\ncodigo sem fechar\nultima linha", "<p>Antes.</p>\n<div class=\"code-block-wrapper\"><div class=\"code-block-header\"><span>PYTHON</span><button type=\"button\" class=\"btn-copy-code\" onclick=\"copyCode(this)\">Copiar</button></div><pre><code class=\"language-python\">codigo sem fechar\nultima linha</code></pre></div>", &[]);
+
+        // caso: math-unica-curta
+        conferir("$$x$$\n", "<div class=\"math-block\">$$x$$</div>", &[]);
+
+        // caso: math-unica-vazia
+        conferir("$$$$\n", "<div class=\"math-block\">$$\n\n$$</div>", &[]);
+
+        // caso: math-unica-6
+        conferir(
+            "$$ab$$\n\nTexto.\n",
+            "<div class=\"math-block\">$$ab$$</div>\n<p>Texto.</p>",
+            &[],
+        );
+
+        // caso: math-bloco-sem-fechar
+        conferir(
+            "$$\nx + y\nultima",
+            "<div class=\"math-block\">$$\nx + y\nultima\n$$</div>",
+            &[],
+        );
+
+        // caso: callout-fim
+        conferir("Texto.\n\n> [!NOTE] Fim\n> corpo final", "<p>Texto.</p>\n<div class=\"callout callout-note\"><div class=\"callout-title\"><span class=\"callout-icon\"><svg viewBox=\"0 0 24 24\" width=\"18\" height=\"18\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z\"/><path d=\"m15 5 4 4\"/></svg></span><span class=\"callout-title-text\">Fim</span></div><div class=\"callout-content\"><p>corpo final</p></div></div>", &[]);
+
+        // caso: callout-titulo-curto-interrogacao
+        conferir("> [!NOTE] Curto? o resto segue\n> Corpo.\n", "<div class=\"callout callout-note\"><div class=\"callout-title\"><span class=\"callout-icon\"><svg viewBox=\"0 0 24 24\" width=\"18\" height=\"18\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z\"/><path d=\"m15 5 4 4\"/></svg></span><span class=\"callout-title-text\">Curto? o resto segue</span></div><div class=\"callout-content\"><p>Corpo.</p></div></div>", &[]);
+
+        // caso: callout-titulo-40
+        conferir("> [!NOTE] Resultado: dados coletados no campo hoje\n> Corpo.\n", "<div class=\"callout callout-note\"><div class=\"callout-title\"><span class=\"callout-icon\"><svg viewBox=\"0 0 24 24\" width=\"18\" height=\"18\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z\"/><path d=\"m15 5 4 4\"/></svg></span><span class=\"callout-title-text\">Resultado: dados coletados no campo hoje</span></div><div class=\"callout-content\"><p>Corpo.</p></div></div>", &[]);
+
+        // caso: callout-titulo-41
+        conferir("> [!NOTE] Resultado: dados coletados no campo hojes\n> Corpo.\n", "<div class=\"callout callout-note\"><div class=\"callout-title\"><span class=\"callout-icon\"><svg viewBox=\"0 0 24 24\" width=\"18\" height=\"18\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z\"/><path d=\"m15 5 4 4\"/></svg></span><span class=\"callout-title-text\">Resultado:</span></div><div class=\"callout-content\"><p>dados coletados no campo hojes Corpo.</p></div></div>", &[]);
+
+        // caso: citacao-fim
+        conferir(
+            "Texto.\n\n> citação um\n> citação dois",
+            "<p>Texto.</p>\n<blockquote>citação um<br>citação dois</blockquote>",
+            &[],
+        );
+
+        // caso: tabela-linha-solta
+        conferir("| A | B |\n| --- | --- |\n| 1 | 2 |\n| solta sem fechar\nTexto depois.\n", "<div class=\"table-wrapper\"><table><thead><tr><th style=\"text-align:left;\">A</th><th style=\"text-align:left;\">B</th></tr></thead><tbody><tr><td style=\"text-align:left;\">1</td><td style=\"text-align:left;\">2</td></tr></tbody></table></div>\n<p>Texto depois.</p>", &[]);
+
+        // caso: tabela-linha-invertida
+        conferir("| A |\n| --- |\nfecha |\nTexto.\n", "<div class=\"table-wrapper\"><table><thead><tr><th style=\"text-align:left;\">A</th></tr></thead><tbody></tbody></table></div>\n<p>fecha | Texto.</p>", &[]);
+
+        // caso: tabela-fim
+        conferir("| A | B |\n| --- | --- |\n| 1 | 2 |", "<div class=\"table-wrapper\"><table><thead><tr><th style=\"text-align:left;\">A</th><th style=\"text-align:left;\">B</th></tr></thead><tbody><tr><td style=\"text-align:left;\">1</td><td style=\"text-align:left;\">2</td></tr></tbody></table></div>", &[]);
+
+        // caso: indentado-com-branco
+        conferir("Texto.\n\n    codigo um\n\n    codigo dois\n\nFim.\n", "<p>Texto.</p>\n<div class=\"code-block-wrapper\"><div class=\"code-block-header\"><span>TEXT</span><button type=\"button\" class=\"btn-copy-code\" onclick=\"copyCode(this)\">Copiar</button></div><pre><code>codigo um\n\ncodigo dois</code></pre></div>\n<p>Fim.</p>", &[]);
+
+        // caso: indentado-intercalado
+        conferir("Texto.\n\n    codigo um\nlinha comum no meio\n    codigo dois\n\nFim.\n", "<p>Texto.</p>\n<div class=\"code-block-wrapper\"><div class=\"code-block-header\"><span>TEXT</span><button type=\"button\" class=\"btn-copy-code\" onclick=\"copyCode(this)\">Copiar</button></div><pre><code>codigo um\nlinha comum no meio\ncodigo dois</code></pre></div>\n<p>Fim.</p>", &[]);
+
+        // caso: indentado-diagrama-solto
+        conferir("Texto.\n\n    codigo um\ngraph TD\n\nFim.\n", "<p>Texto.</p>\n<div class=\"code-block-wrapper\"><div class=\"code-block-header\"><span>TEXT</span><button type=\"button\" class=\"btn-copy-code\" onclick=\"copyCode(this)\">Copiar</button></div><pre><code>codigo um</code></pre></div>\n<p>graph TD</p>\n<p>Fim.</p>", &[]);
+
+        // caso: indentado-fim
+        conferir("Texto.\n\n    codigo final", "<p>Texto.</p>\n<div class=\"code-block-wrapper\"><div class=\"code-block-header\"><span>TEXT</span><button type=\"button\" class=\"btn-copy-code\" onclick=\"copyCode(this)\">Copiar</button></div><pre><code>codigo final</code></pre></div>", &[]);
+
+        // caso: footnote-fim
+        conferir("Texto[^a].\n\n[^a]: nota final\n    continuação indentada", "<p>Texto<sup class=\"footnote-ref\"><a href=\"#fn-a\" id=\"fnref-a\">[a]</a></sup>.</p>\n<section class=\"footnotes\"><hr><ol><li id=\"fn-a\">nota final continuação indentada <a href=\"#fnref-a\" class=\"footnote-backref\">↩</a></li></ol></section>", &[]);
+    }
 }
