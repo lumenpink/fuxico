@@ -3070,5 +3070,43 @@ mod tests {
 
         // caso: lista-espacos-fim — idem com a linha de espaços no EOF.
         conferir("- item\n    ", "<ul>\n<li>item</li>\n</ul>", &[]);
+
+        // caso: indentado-branco-no-fim — bloco indentado seguido de linha
+        // em branco no EOF: a sondagem k do ramo 8.5 para em k == total sem
+        // indexar linhas[k] (mira os < de 1344:29 e 1347:26; com == ou <=
+        // a leitura de linhas[total] estoura).
+        conferir(
+            "Texto.\n\n    codigo\n\n",
+            "<p>Texto.</p>\n<div class=\"code-block-wrapper\"><div class=\"code-block-header\"><span>TEXT</span><button type=\"button\" class=\"btn-copy-code\" onclick=\"copyCode(this)\">Copiar</button></div><pre><code>codigo</code></pre></div>",
+            &[],
+        );
+
+        // caso: indentado-dois-brancos — duas linhas em branco DENTRO do
+        // bloco indentado pertencem ao bloco (a sondagem k pula as duas;
+        // mira 1344:29 > e o laço k += 1 de 1345:27).
+        conferir(
+            "Texto.\n\n    codigo um\n\n\n    codigo dois\n\nFim.\n",
+            "<p>Texto.</p>\n<div class=\"code-block-wrapper\"><div class=\"code-block-header\"><span>TEXT</span><button type=\"button\" class=\"btn-copy-code\" onclick=\"copyCode(this)\">Copiar</button></div><pre><code>codigo um\n\n\ncodigo dois</code></pre></div>\n<p>Fim.</p>",
+            &[],
+        );
+
+        // caso: indentado-comum-ate-o-fim — linhas comuns após o código até
+        // o EOF, sem branco: a sondagem k de 1358:29 para em k == total
+        // sem indexar linhas[k] (com <= estoura).
+        conferir(
+            "Texto.\n\n    codigo\nlinha comum\noutra comum",
+            "<p>Texto.</p>\n<div class=\"code-block-wrapper\"><div class=\"code-block-header\"><span>TEXT</span><button type=\"button\" class=\"btn-copy-code\" onclick=\"copyCode(this)\">Copiar</button></div><pre><code>codigo</code></pre></div>\n<p>linha comum outra comum</p>",
+            &[],
+        );
+
+        // caso: indentado-duas-comuns — duas linhas comuns seguidas após o
+        // código, sem indentada depois: o bloco fecha na primeira (a
+        // sondagem k de 1363:27 precisa ANDAR até o branco; com -= ela
+        // volta e acha a linha de código anterior como “indentada depois”).
+        conferir(
+            "Texto.\n\n    codigo\nlinha um\nlinha dois\n\nFim.\n",
+            "<p>Texto.</p>\n<div class=\"code-block-wrapper\"><div class=\"code-block-header\"><span>TEXT</span><button type=\"button\" class=\"btn-copy-code\" onclick=\"copyCode(this)\">Copiar</button></div><pre><code>codigo</code></pre></div>\n<p>linha um linha dois</p>\n<p>Fim.</p>",
+            &[],
+        );
     }
 }
