@@ -3109,4 +3109,788 @@ mod tests {
             &[],
         );
     }
+    // ─── Reforço da ph7 (rodada 2): baterias diretas das funções do
+    // markdown.rs que os unitários não alcançavam. Cada bateria nasceu
+    // dos mutantes perdidos do levantamento da rodada 2 (961 mutantes,
+    // 201 perdidos no levantamento) — os casos são as bordas exatas que
+    // distinguem cada mutante, conferidos contra o comportamento do
+    // código (paridade com o PHP provada pela suíte de integração).
+
+    #[test]
+    fn escapar_sem_aspas_direto() {
+        // Os braços '&' e '>' não eram exercitados por nenhum unitário.
+        assert_eq!(
+            escapar_sem_aspas("a & b < c > d"),
+            "a &amp; b &lt; c &gt; d"
+        );
+        assert_eq!(escapar_sem_aspas(""), "");
+    }
+
+    #[test]
+    fn escapar_json_php_espaco_nao_escapa() {
+        // O guarda é `< 0x20`: o espaço (0x20) passa cru.
+        assert_eq!(escapar_json_php("a b"), "a b");
+    }
+
+    #[test]
+    fn achar_guardas() {
+        // A guarda da linha 120: inicio além do fim, agulha vazia e
+        // palheiro menor que a agulha — e o caso de igualdade de
+        // tamanhos, único ponto em que `<` e `<=`/`==` divergem.
+        assert_eq!(achar(b"abc", 5, b"a"), None);
+        assert_eq!(achar(b"abc", 0, b""), None);
+        assert_eq!(achar(b"abc", 0, b"abc"), Some(0));
+        assert_eq!(achar(b"abc", 1, b"bc"), Some(1));
+        assert_eq!(achar(b"abc", 0, b"abcd"), None);
+        assert_eq!(achar(b"abc", 3, b"a"), None);
+    }
+
+    #[test]
+    fn mapa_obter_busca_por_chave_exata() {
+        // A função inteira passava sem unitário (só a integração a via).
+        let mapa = vec![
+            ("title".to_string(), "Olá".to_string()),
+            ("theme".to_string(), "zine".to_string()),
+        ];
+        assert_eq!(mapa_obter(&mapa, "title"), Some("Olá"));
+        assert_eq!(mapa_obter(&mapa, "theme"), Some("zine"));
+        assert_eq!(mapa_obter(&mapa, "ausente"), None);
+        assert_eq!(mapa_obter(&[], "title"), None);
+    }
+
+    #[test]
+    fn mapa_acentos_tabela() {
+        assert_eq!(mapa_acentos('á'), Some('a'));
+        assert_eq!(mapa_acentos('Ä'), Some('a'));
+        assert_eq!(mapa_acentos('é'), Some('e'));
+        assert_eq!(mapa_acentos('í'), Some('i'));
+        assert_eq!(mapa_acentos('õ'), Some('o'));
+        assert_eq!(mapa_acentos('ü'), Some('u'));
+        assert_eq!(mapa_acentos('ç'), Some('c'));
+        assert_eq!(mapa_acentos('Ç'), Some('c'));
+        assert_eq!(mapa_acentos('ñ'), Some('n'));
+        assert_eq!(mapa_acentos('Ñ'), Some('n'));
+        assert_eq!(mapa_acentos('z'), None);
+    }
+
+    #[test]
+    fn passo_codigo_crases_vazias() {
+        // Crases vazias (fim == i + 1) NÃO protegem: só 1+ caracteres.
+        let mut g = Vec::new();
+        assert_eq!(passo_codigo("``", &mut g), "``");
+        assert!(g.is_empty());
+        let mut g2 = Vec::new();
+        assert_eq!(passo_codigo("`x`", &mut g2), "\u{1b}CODE0X\u{1b}");
+        assert_eq!(g2.len(), 1);
+        assert_eq!(g2[0].1, "<code>x</code>");
+    }
+
+    #[test]
+    fn passo_math_bateria() {
+        // Abertura no meio do texto, precedida de caractere comum.
+        let mut g = Vec::new();
+        assert_eq!(passo_math("a $x$ b", &mut g), "a \u{1b}MATH0X\u{1b} b");
+        assert_eq!(g.len(), 1);
+        assert_eq!(g[0].1, "$x$");
+        // `\$` não abre.
+        let mut g2 = Vec::new();
+        assert_eq!(passo_math("\\$x$", &mut g2), "\\$x$");
+        assert!(g2.is_empty());
+        // `$$` não abre (o segundo lookahead barra).
+        let mut g3 = Vec::new();
+        assert_eq!(passo_math("$$", &mut g3), "$$");
+        assert!(g3.is_empty());
+        // O fechamento é o primeiro `$` NÃO escapado: `\$` interno não fecha.
+        let mut g4 = Vec::new();
+        assert_eq!(passo_math("$x\\$y$", &mut g4), "\u{1b}MATH0X\u{1b}");
+        assert_eq!(g4.len(), 1);
+        assert_eq!(g4[0].1, "$x\\$y$");
+        // `$` solto no fim fica literal.
+        let mut g5 = Vec::new();
+        assert_eq!(passo_math("a $", &mut g5), "a $");
+        assert!(g5.is_empty());
+    }
+
+    #[test]
+    fn achar_rotulo_destino_rotulo_com_parentese() {
+        // Um `)` dentro do rótulo não pode fechar o destino: a busca do
+        // `)` de fechamento começa em k + 2, depois do `](`.
+        assert_eq!(achar_rotulo_destino("a)b](x)", 0), Some((7, "a)b", "x")));
+        assert_eq!(
+            achar_rotulo_destino("rotulo](dest)", 0),
+            Some((13, "rotulo", "dest"))
+        );
+        assert_eq!(achar_rotulo_destino("sem destino", 0), None);
+    }
+
+    #[test]
+    fn passo_wikilink_meio_do_texto() {
+        // O conteúdo começa em i + 2 (depois do `[[`), mesmo com texto antes.
+        assert_eq!(
+            passo_wikilink("ver [[pagina|rótulo]] fim"),
+            "ver <a href=\"pagina\">rótulo</a> fim"
+        );
+        assert_eq!(
+            passo_wikilink("[[pagina]]"),
+            "<a href=\"pagina\">pagina</a>"
+        );
+    }
+
+    #[test]
+    fn passo_nota_ref_bateria() {
+        // Id vazio não substitui.
+        assert_eq!(passo_nota_ref("[^]"), "[^]");
+        assert_eq!(passo_nota_ref("ab [^]"), "ab [^]");
+        // Um `]` antes da referência não pode ser o fechamento dela.
+        assert_eq!(
+            passo_nota_ref("ver ] [^nota] fim"),
+            "ver ] <sup class=\"footnote-ref\"><a href=\"#fn-nota\" id=\"fnref-nota\">[nota]</a></sup> fim"
+        );
+    }
+
+    #[test]
+    fn passo_proteger_html_bateria() {
+        // Tag vazia `<>` não protege (a guarda exige fim > i + 1).
+        let mut g = Vec::new();
+        assert_eq!(passo_proteger_html("<>", &mut g), "<>");
+        assert!(g.is_empty());
+        // Tag de verdade protege e guarda o trecho cru.
+        let mut g2 = Vec::new();
+        assert_eq!(
+            passo_proteger_html("a <b> c", &mut g2),
+            "a \u{1b}HTML0X\u{1b} c"
+        );
+        assert_eq!(g2.len(), 1);
+        assert_eq!(g2[0].1, "<b>");
+    }
+
+    #[test]
+    fn passo_italico_bateria() {
+        // Delimitador no fim do texto: nada abre (e nada indexa além).
+        assert_eq!(passo_italico("a *", b'*'), "a *");
+        assert_eq!(passo_italico("a _", b'_'), "a _");
+        // Fecha no delimitador certo mesmo com pontuação no conteúdo.
+        assert_eq!(passo_italico("*(a)*", b'*'), "<em>(a)</em>");
+        // O caso comum.
+        assert_eq!(passo_italico("*a*", b'*'), "<em>a</em>");
+        assert_eq!(passo_italico("x *a* y", b'*'), "x <em>a</em> y");
+    }
+
+    #[test]
+    fn analisar_yaml_comentario_com_dois_pontos() {
+        // Linha de comentário é pulada MESMO contendo ':'.
+        assert_eq!(
+            analisar_yaml_simples("# titulo: x\ntitle: Real"),
+            vec![("title".to_string(), "Real".to_string())]
+        );
+        assert_eq!(
+            analisar_yaml_simples("\n# solto\nchave: valor"),
+            vec![("chave".to_string(), "valor".to_string())]
+        );
+    }
+
+    #[test]
+    fn motor_diagrama_tabela_completa() {
+        // A tabela $diagramEngines inteira, que nenhum unitário tocava.
+        assert_eq!(
+            motor_diagrama("pedtools"),
+            Some(("pedtools", "HEREDOGRAMA (PEDTOOLS)"))
+        );
+        assert_eq!(
+            motor_diagrama("kinship2"),
+            Some(("kinship2", "HEREDOGRAMA (KINSHIP2)"))
+        );
+        assert_eq!(
+            motor_diagrama("openchemlib"),
+            Some(("openchemlib", "QUÍMICA (OPENCHEMLIB)"))
+        );
+        assert_eq!(
+            motor_diagrama("openbabel"),
+            Some(("openbabel", "QUÍMICA (OPENBABEL)"))
+        );
+        assert_eq!(motor_diagrama("table"), Some(("table", "TABELA ACADÊMICA")));
+        assert_eq!(motor_diagrama("d2"), Some(("d2", "DIAGRAMA D2")));
+        assert_eq!(motor_diagrama("plantuml"), Some(("plantuml", "PLANTUML")));
+        assert_eq!(motor_diagrama("graphviz"), Some(("graphviz", "GRAPHVIZ")));
+        assert_eq!(motor_diagrama("mermaid"), Some(("mermaid", "MERMAID")));
+        assert_eq!(motor_diagrama("desconhecida"), None);
+        assert_eq!(motor_diagrama(""), None);
+    }
+
+    #[test]
+    fn cabecalho_callout_bateria() {
+        let tupla = |t: &str, s: &str, r: &str| Some((t.to_string(), s.to_string(), r.to_string()));
+        assert_eq!(cabecalho_callout("> [!note]"), tupla("note", "", ""));
+        assert_eq!(
+            cabecalho_callout("> [!NOTE]+ Título"),
+            tupla("note", "+", "Título")
+        );
+        assert_eq!(cabecalho_callout("> [!note]-"), tupla("note", "-", ""));
+        assert_eq!(cabecalho_callout(">[!note]"), tupla("note", "", ""));
+        assert_eq!(cabecalho_callout(">  [!note]"), tupla("note", "", ""));
+        // A varredura final tira espaços E tabs antes do resto.
+        assert_eq!(
+            cabecalho_callout("> [!note]   Título"),
+            tupla("note", "", "Título")
+        );
+        assert_eq!(
+            cabecalho_callout("> [!note]\t Título"),
+            tupla("note", "", "Título")
+        );
+        // Bordas que não são callout.
+        assert_eq!(cabecalho_callout("> "), None);
+        assert_eq!(cabecalho_callout("> [!ab"), None);
+        assert_eq!(cabecalho_callout("x [!note]"), None);
+        assert_eq!(cabecalho_callout("> [note]"), None);
+        assert_eq!(cabecalho_callout("> [!]"), None);
+        assert_eq!(cabecalho_callout("> [!note"), None);
+        assert_eq!(cabecalho_callout(""), None);
+    }
+
+    #[test]
+    fn dividir_por_delimitador_bateria() {
+        // Delimitador no fim (resto vazio): None.
+        assert_eq!(dividir_por_delimitador("abc|", '|'), None);
+        // O `\s+` guloso devolve UM espaço pro corpo.
+        assert_eq!(
+            dividir_por_delimitador("a|  ", '|'),
+            Some(("a|".to_string(), " ".to_string()))
+        );
+        assert_eq!(
+            dividir_por_delimitador("a| b", '|'),
+            Some(("a|".to_string(), "b".to_string()))
+        );
+        // Delimitador sem espaço depois não divide.
+        assert_eq!(dividir_por_delimitador("a|b", '|'), None);
+    }
+
+    #[test]
+    fn dividir_por_negrito_bateria() {
+        // Texto terminando em espaço: a varredura para em j == len.
+        assert_eq!(dividir_por_negrito("titulo "), None);
+        assert_eq!(
+            dividir_por_negrito("titulo **x**"),
+            Some(("titulo".to_string(), "**x**".to_string()))
+        );
+    }
+
+    #[test]
+    fn dividir_por_palavra_chave_bateria() {
+        // Título terminando em espaço após prefixo válido.
+        assert_eq!(dividir_por_palavra_chave("Artigos "), None);
+        // Palavra-chave no fim exato do texto: falta o espaço depois.
+        assert_eq!(dividir_por_palavra_chave("Artigos Em"), None);
+        // O caso positivo.
+        assert_eq!(
+            dividir_por_palavra_chave("Resumo do artigo Em algum lugar"),
+            Some(("Resumo do artigo".to_string(), "Em algum lugar".to_string()))
+        );
+    }
+
+    #[test]
+    fn titulo_de_secao_bateria() {
+        // Nem nível 0 (sem '#') nem nível 7 passam.
+        assert_eq!(titulo_de_secao(" abc"), None);
+        assert_eq!(titulo_de_secao("####### x"), None);
+        // Só '#' e espaços: título vazio, nível válido.
+        assert_eq!(titulo_de_secao("## "), Some((2, String::new())));
+        // O \f é espaço pro PCRE (\s) mas NÃO pro trim do PHP: quem
+        // tira ele do título é a varredura de espaços, não o aparar.
+        assert_eq!(titulo_de_secao("#\u{c}x"), Some((1, "x".to_string())));
+        assert_eq!(titulo_de_secao("# Título"), Some((1, "Título".to_string())));
+        assert_eq!(titulo_de_secao("#Sem"), None);
+    }
+
+    #[test]
+    fn item_de_lista_bateria() {
+        // Marcador sozinho no fim da linha.
+        assert_eq!(item_de_lista("-"), None);
+        assert_eq!(item_de_lista("- "), Some((false, String::new())));
+        // '.' inicial não é item numerado.
+        assert_eq!(item_de_lista(". abc"), None);
+        // Só dígitos, sem '.'.
+        assert_eq!(item_de_lista("123"), None);
+        // Dígitos e '.' no fim, sem o espaço exigido.
+        assert_eq!(item_de_lista("1."), None);
+        assert_eq!(item_de_lista("1.x"), None);
+        // Numerada com o espaço e nada depois.
+        assert_eq!(item_de_lista("1. "), Some((true, String::new())));
+        // Os casos comuns.
+        assert_eq!(item_de_lista("- item"), Some((false, "item".to_string())));
+        assert_eq!(item_de_lista("2. item"), Some((true, "item".to_string())));
+        assert_eq!(
+            item_de_lista("  - recuado"),
+            Some((false, "recuado".to_string()))
+        );
+    }
+
+    #[test]
+    fn item_de_tarefa_bateria() {
+        // Caixa incompleta ou com caractere fora de {' ', 'x', 'X'}.
+        assert_eq!(item_de_tarefa("[x"), None);
+        assert_eq!(item_de_tarefa("[a] texto"), None);
+        // Caixa fechada sem o espaço e o texto depois.
+        assert_eq!(item_de_tarefa("[x]"), None);
+        // Caixa com espaço final e texto vazio.
+        assert_eq!(item_de_tarefa("[ ] "), Some((false, String::new())));
+        assert_eq!(
+            item_de_tarefa("[x] feito"),
+            Some((true, "feito".to_string()))
+        );
+        assert_eq!(
+            item_de_tarefa("[ ] por fazer"),
+            Some((false, "por fazer".to_string()))
+        );
+        assert_eq!(
+            item_de_tarefa("[X] feito"),
+            Some((true, "feito".to_string()))
+        );
+    }
+
+    #[test]
+    fn parece_diagrama_bateria() {
+        // Cada marca isolada basta (a cadeia é um OU de contains).
+        for marca in ["-->", "->", "--", "\\", "/", "|"] {
+            assert!(parece_diagrama(marca), "marca: {marca}");
+            assert!(parece_diagrama_ascii(marca), "marca ascii: {marca}");
+        }
+        assert!(!parece_diagrama("texto comum"));
+        assert!(!parece_diagrama_ascii("texto comum"));
+        // Colchetes: '[' com ']' depois.
+        assert!(parece_diagrama("[a]"));
+        assert!(!parece_diagrama("[a"));
+        // Um ']' sem '[' antes não é diagrama.
+        assert!(!parece_diagrama("a]b"));
+    }
+
+    #[test]
+    fn prefixo_de_bloco_bateria() {
+        // Só '#'s: a varredura de cercas chega em len sem espaço depois.
+        assert!(!prefixo_de_bloco("###", false));
+        assert!(prefixo_de_bloco("> ", false));
+        assert!(prefixo_de_bloco("- ", false));
+        // Só dígitos: a varredura chega em len.
+        assert!(!prefixo_de_bloco("123", false));
+        // Numerada de verdade.
+        assert!(prefixo_de_bloco("1. ", false));
+        // '.' inicial não é prefixo numerado.
+        assert!(!prefixo_de_bloco(". ", false));
+        // '.' no fim exato: falta o espaço depois.
+        assert!(!prefixo_de_bloco("1.", false));
+        // Os demais ramos.
+        assert!(prefixo_de_bloco("# ", false));
+        assert!(prefixo_de_bloco("```", false));
+        assert!(prefixo_de_bloco("---", false));
+        assert!(prefixo_de_bloco("|", false));
+        assert!(prefixo_de_bloco("$$", false));
+        assert!(prefixo_de_bloco("[^", false));
+        assert!(!prefixo_de_bloco("texto", false));
+        // Indentado só conta na versão do parágrafo.
+        assert!(prefixo_de_bloco("    ", true));
+        assert!(!prefixo_de_bloco("    ", false));
+    }
+
+    #[test]
+    fn definicao_footnote_bateria() {
+        // Chave vazia ou sem ':' depois do ']' não definem.
+        assert_eq!(definicao_footnote("[^]: corpo"), None);
+        assert_eq!(definicao_footnote("[^a] x"), None);
+        // ':' e espaços até o fim: corpo vazio.
+        assert_eq!(
+            definicao_footnote("[^a]: "),
+            Some(("a".to_string(), String::new()))
+        );
+        assert_eq!(
+            definicao_footnote("[^a]: corpo"),
+            Some(("a".to_string(), "corpo".to_string()))
+        );
+    }
+
+    #[test]
+    fn tirar_tags_bateria() {
+        // Comentário HTML some inteiro, o texto em volta fica.
+        assert_eq!(tirar_tags("a <!-- comentario --> b"), "a  b");
+        // Bloco `<? ?>` idem.
+        assert_eq!(tirar_tags("a <?php echo 1; ?> b"), "a  b");
+        // `>` dentro de aspas não fecha a tag.
+        assert_eq!(tirar_tags("<a href=\"x>y\">z"), "z");
+        assert_eq!(tirar_tags("<a href='x>y'>z"), "z");
+        // Tag comum some, o texto fica.
+        assert_eq!(tirar_tags("<b>x"), "x");
+        assert_eq!(tirar_tags("<p>Olá <b>mundo</b></p>"), "Olá mundo");
+        // Sem fechamento, a tag engole o resto.
+        assert_eq!(tirar_tags("a <abc"), "a ");
+        assert_eq!(tirar_tags("a <!-- sem fim"), "a ");
+        assert_eq!(tirar_tags("a <? sem fim"), "a ");
+        assert_eq!(tirar_tags("sem tags"), "sem tags");
+    }
+
+    #[test]
+    fn icone_callout_bateria() {
+        // Cada braço tem ícone próprio (diferente do fallback "note");
+        // os aliases de um braço devolvem o mesmo ícone.
+        let nota = icone_callout("note");
+        for tipo in [
+            "todo", "success", "question", "failure", "bug", "example", "quote",
+        ] {
+            assert_ne!(icone_callout(tipo), nota, "tipo: {tipo}");
+        }
+        assert_eq!(icone_callout("check"), icone_callout("success"));
+        assert_eq!(icone_callout("done"), icone_callout("success"));
+        assert_eq!(icone_callout("help"), icone_callout("question"));
+        assert_eq!(icone_callout("faq"), icone_callout("question"));
+        assert_eq!(icone_callout("fail"), icone_callout("failure"));
+        assert_eq!(icone_callout("missing"), icone_callout("failure"));
+        assert_eq!(icone_callout("cite"), icone_callout("quote"));
+        // Desconhecido cai no "note".
+        assert_eq!(icone_callout("inexistente"), nota);
+    }
+
+    #[test]
+    fn remover_declaracao_bateria() {
+        // O primeiro '>' sem '?' antes não fecha o prólogo: nada sai.
+        assert_eq!(
+            remover_declaracao("ab<?xml>zz?>w", "<?xml", true),
+            "ab<?xml>zz?>w"
+        );
+        // O caso normal: prólogo bem formado some.
+        assert_eq!(
+            remover_declaracao("<?xml version=\"1.0\"?>texto", "<?xml", true),
+            "texto"
+        );
+        // Sem exigir '?', o primeiro '>' fecha.
+        assert_eq!(
+            remover_declaracao("<!DOCTYPE svg>texto", "<!doctype", false),
+            "texto"
+        );
+        assert_eq!(
+            remover_declaracao("texto puro", "<?xml", true),
+            "texto puro"
+        );
+    }
+
+    #[test]
+    fn formatar_data_fronteiras() {
+        // Valores conferidos no PHP 8.5 real (date('Y-m-d H:i:s', $e)).
+        // As três primeiras são as bordas que distinguem os termos de
+        // correção de Hinnant (doe/36_524 e doe/146_096).
+        assert_eq!(formatar_data(-59_006_361_600), "0100-03-01 00:00:00");
+        assert_eq!(formatar_data(-62_035_891_200), "0004-02-29 00:00:00");
+        assert_eq!(formatar_data(-62_162_035_200), "0000-03-01 00:00:00");
+        assert_eq!(formatar_data(-62_167_219_200), "0000-01-01 00:00:00");
+        assert_eq!(formatar_data(-62_161_948_800), "0000-03-02 00:00:00");
+        assert_eq!(formatar_data(-2_208_988_800), "1900-01-01 00:00:00");
+        assert_eq!(formatar_data(4_102_444_800), "2100-01-01 00:00:00");
+        assert_eq!(formatar_data(13_574_563_200), "2400-02-29 00:00:00");
+        assert_eq!(formatar_data(1_893_456_000), "2030-01-01 00:00:00");
+        assert_eq!(formatar_data(253_402_300_799), "9999-12-31 23:59:59");
+    }
+
+    #[test]
+    fn agora_epoch_perto_de_agora() {
+        let antes = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0);
+        let valor = agora_epoch();
+        let depois = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0);
+        assert!(antes <= valor && valor <= depois);
+    }
+
+    #[test]
+    fn renderizar_pagina_tema_e_conteudo() {
+        // A página inteira (molde + corpo + tema), que nenhum unitário
+        // chamava: os temas acad e zine saem no data-theme do molde.
+        let base = OpcoesMarkdown {
+            criado_em: Some(1_735_689_600),
+            slug: Some("doc".to_string()),
+            ..Default::default()
+        };
+        let acad = renderizar_pagina(
+            "# Título\n\nTexto.",
+            &OpcoesMarkdown {
+                tema_padrao: Some("acad".to_string()),
+                ..base.clone()
+            },
+        );
+        assert!(
+            acad.contains("data-theme=\"acad\""),
+            "tema acad: {acad:.80}"
+        );
+        assert!(acad.contains("<h1 id=\"titulo\">Título</h1>"));
+        let zine = renderizar_pagina("# Título\n\nTexto.", &base);
+        assert!(
+            zine.contains("data-theme=\"zine\""),
+            "tema zine: {zine:.80}"
+        );
+        assert!(zine.contains("2025-01-01 00:00:00"));
+    }
+
+    #[test]
+    fn json_espacos_entre_tokens() {
+        // O pular_espaco roda antes de cada token, não só no começo.
+        assert_eq!(
+            analisar_json(" { \"a\" : [ 1 , 2 ] } "),
+            Some(JsonValor::Objeto(vec![(
+                "a".to_string(),
+                JsonValor::Lista(vec![JsonValor::Numero(1.0), JsonValor::Numero(2.0)]),
+            )]))
+        );
+        assert_eq!(
+            analisar_json("[ true , false ]"),
+            Some(JsonValor::Lista(vec![
+                JsonValor::Logico(true),
+                JsonValor::Logico(false),
+            ]))
+        );
+    }
+
+    #[test]
+    fn json_literais_e_colecoes_vazias() {
+        // Os três literais pelos caminhos 't', 'f' e 'n' do despachante.
+        let valor =
+            analisar_json("{\"ok\":true,\"x\":false,\"n\":null}").expect("objeto com literais");
+        assert_eq!(valor.obter("ok"), Some(&JsonValor::Logico(true)));
+        assert_eq!(valor.obter("x"), Some(&JsonValor::Logico(false)));
+        assert_eq!(valor.obter("n"), Some(&JsonValor::Nulo));
+        assert_eq!(valor.obter("ausente"), None);
+        // Objeto e lista vazios (o laço sai sem consumir item).
+        assert_eq!(analisar_json("{}"), Some(JsonValor::Objeto(vec![])));
+        assert_eq!(analisar_json("[]"), Some(JsonValor::Lista(vec![])));
+        assert_eq!(
+            analisar_json("{\"a\":{}}"),
+            Some(JsonValor::Objeto(vec![(
+                "a".to_string(),
+                JsonValor::Objeto(vec![]),
+            )]))
+        );
+        // Literal truncado não parseia.
+        assert_eq!(analisar_json("tru"), None);
+        assert_eq!(analisar_json("nul"), None);
+    }
+
+    #[test]
+    fn json_numeros_sinal_e_fracao() {
+        // O sinal '-' faz parte do número (e o salto dele não pode
+        // engolir dígitos).
+        let valor = analisar_json("{\"n\":-5}").expect("objeto com negativo");
+        assert_eq!(valor.obter("n"), Some(&JsonValor::Numero(-5.0)));
+        assert_eq!(analisar_json("-12.5"), Some(JsonValor::Numero(-12.5)));
+        assert_eq!(analisar_json("42"), Some(JsonValor::Numero(42.0)));
+        assert_eq!(analisar_json("1e3"), Some(JsonValor::Numero(1000.0)));
+    }
+
+    #[test]
+    fn json_escapes_simples_decodificados() {
+        // Cada braço simples da tabela de escapes do valor_texto.
+        let valor = analisar_json(r#"{"s":"a\"b\\c\/d\be\ff\ng\rh\ti"}"#).expect("escapes");
+        assert_eq!(
+            valor.obter("s"),
+            Some(&JsonValor::Texto(
+                "a\"b\\c/d\u{8}e\u{c}f\ng\rh\ti".to_string()
+            ))
+        );
+    }
+
+    #[test]
+    fn json_texto_utf8_cru_e_nao_terminado() {
+        // Bytes UTF-8 crus passam pela varredura de continuação.
+        let valor = analisar_json("{\"s\":\"açúcar 😀\"}").expect("utf8 cru");
+        assert_eq!(
+            valor.obter("s"),
+            Some(&JsonValor::Texto("açúcar 😀".to_string()))
+        );
+        // String multibyte sem fechamento: a varredura chega no fim.
+        assert_eq!(analisar_json("\"a\u{1f600}"), None);
+        assert_eq!(analisar_json("\"sem fim"), None);
+    }
+
+    #[test]
+    fn json_escape_unicode_hex4() {
+        // \uXXXX decodifica pelo hex4; truncado, falha.
+        assert_eq!(
+            analisar_json("\"\\u0041\""),
+            Some(JsonValor::Texto("A".to_string()))
+        );
+        assert_eq!(
+            analisar_json("\"\\u00e7\""),
+            Some(JsonValor::Texto("ç".to_string()))
+        );
+        assert_eq!(analisar_json("\"\\u00"), None);
+        assert_eq!(analisar_json("\"\\uzzzz\""), None);
+    }
+
+    // Dublê HTTP local pro renderJoajuDiagram: um TcpListener em
+    // 127.0.0.1 com respostas enlatadas consumidas na ordem das
+    // conexões (status, corpo, atraso em ms). Serializa os testes que
+    // mexem no ambiente (URL do Joaju e FUXICO_DISABLE_DIAGRAMS).
+    static TRAVA_JOAJU: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    struct DubleJoaju {
+        url: String,
+    }
+
+    impl DubleJoaju {
+        fn novo(respostas: Vec<(u16, String, u64)>) -> DubleJoaju {
+            use std::io::{Read, Write};
+            let ouvinte = std::net::TcpListener::bind("127.0.0.1:0").expect("bind do dublê");
+            let porta = ouvinte.local_addr().expect("porta do dublê").port();
+            let fila = std::sync::Arc::new(std::sync::Mutex::new(
+                std::collections::VecDeque::from(respostas),
+            ));
+            std::thread::spawn(move || {
+                for conexao in ouvinte.incoming() {
+                    let Ok(mut fluxo) = conexao else { continue };
+                    let Some((status, corpo, atraso)) =
+                        fila.lock().expect("fila do dublê").pop_front()
+                    else {
+                        continue;
+                    };
+                    let fila2 = fila.clone();
+                    let _ = fila2;
+                    std::thread::spawn(move || {
+                        // Lê o pedido inteiro (cabeçalho + corpo) antes
+                        // de responder, pro cliente não tomar reset.
+                        let mut cabecalho = Vec::new();
+                        let mut byte = [0u8; 1];
+                        while !cabecalho.ends_with(b"\r\n\r\n") {
+                            match fluxo.read(&mut byte) {
+                                Ok(0) | Err(_) => return,
+                                Ok(_) => cabecalho.push(byte[0]),
+                            }
+                        }
+                        let texto = String::from_utf8_lossy(&cabecalho).into_owned();
+                        let tamanho: usize = texto
+                            .lines()
+                            .find_map(|l| {
+                                l.to_ascii_lowercase()
+                                    .strip_prefix("content-length:")
+                                    .and_then(|v| v.trim().parse().ok())
+                            })
+                            .unwrap_or(0);
+                        let mut corpo_req = vec![0u8; tamanho];
+                        let _ = fluxo.read_exact(&mut corpo_req);
+                        if atraso > 0 {
+                            std::thread::sleep(std::time::Duration::from_millis(atraso));
+                        }
+                        let resposta = format!(
+                            "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{corpo}",
+                            corpo.len()
+                        );
+                        let _ = fluxo.write_all(resposta.as_bytes());
+                    });
+                }
+            });
+            DubleJoaju {
+                url: format!("http://127.0.0.1:{porta}/render"),
+            }
+        }
+    }
+
+    fn opcoes_joaju(url: &str) -> OpcoesMarkdown {
+        OpcoesMarkdown {
+            url_joaju: Some(url.to_string()),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn joaju_fluxo_com_duble_local() {
+        let _trava = TRAVA_JOAJU.lock().expect("trava do joaju");
+        // Garante ambiente limpo no começo (outros testes não leem a
+        // variável, mas o processo é compartilhado).
+        std::env::remove_var("FUXICO_DISABLE_DIAGRAMS");
+
+        // 200 com html → o html volta.
+        let duble = DubleJoaju::novo(vec![(200, "{\"html\":\"<svg>ok</svg>\"}".to_string(), 0)]);
+        let opcoes = opcoes_joaju(&duble.url);
+        assert_eq!(
+            renderizar_diagrama_joaju("graphviz", "digraph{}", &opcoes),
+            Some("<svg>ok</svg>".to_string())
+        );
+
+        // html "0" (falsy no PHP) cai pro svg; svg vazio → None.
+        let duble = DubleJoaju::novo(vec![
+            (
+                200,
+                "{\"html\":\"0\",\"svg\":\"<svg>s</svg>\"}".to_string(),
+                0,
+            ),
+            (200, "{\"html\":\"\",\"svg\":\"\"}".to_string(), 0),
+            (200, "{\"svg\":\"0\"}".to_string(), 0),
+        ]);
+        let opcoes = opcoes_joaju(&duble.url);
+        assert_eq!(
+            renderizar_diagrama_joaju("graphviz", "digraph{}", &opcoes),
+            Some("<svg>s</svg>".to_string())
+        );
+        assert_eq!(
+            renderizar_diagrama_joaju("graphviz", "digraph{}", &opcoes),
+            None
+        );
+        assert_eq!(
+            renderizar_diagrama_joaju("graphviz", "digraph{}", &opcoes),
+            None
+        );
+
+        // HTTP 500 → None.
+        let duble = DubleJoaju::novo(vec![(500, "erro".to_string(), 0)]);
+        let opcoes = opcoes_joaju(&duble.url);
+        assert_eq!(
+            renderizar_diagrama_joaju("graphviz", "digraph{}", &opcoes),
+            None
+        );
+
+        // timeout_joaju = 0 significa SEM timeout: o dublê rápido responde.
+        let duble = DubleJoaju::novo(vec![(
+            200,
+            "{\"html\":\"<svg>rapido</svg>\"}".to_string(),
+            0,
+        )]);
+        let mut opcoes = opcoes_joaju(&duble.url);
+        opcoes.timeout_joaju = Some(0);
+        assert_eq!(
+            renderizar_diagrama_joaju("graphviz", "digraph{}", &opcoes),
+            Some("<svg>rapido</svg>".to_string())
+        );
+
+        // timeout de 1s contra um dublê que dorme 2s → None.
+        let duble = DubleJoaju::novo(vec![(
+            200,
+            "{\"html\":\"<svg>lento</svg>\"}".to_string(),
+            2000,
+        )]);
+        let mut opcoes = opcoes_joaju(&duble.url);
+        opcoes.timeout_joaju = Some(1);
+        assert_eq!(
+            renderizar_diagrama_joaju("graphviz", "digraph{}", &opcoes),
+            None
+        );
+
+        // desabilitar_diagramas = true nem chama o serviço.
+        let mut opcoes = opcoes_joaju("http://127.0.0.1:1/render");
+        opcoes.desabilitar_diagramas = true;
+        assert_eq!(
+            renderizar_diagrama_joaju("graphviz", "digraph{}", &opcoes),
+            None
+        );
+
+        // A variável de ambiente: "1" desabilita; "0" NÃO desabilita.
+        let duble = DubleJoaju::novo(vec![(200, "{\"html\":\"<svg>env</svg>\"}".to_string(), 0)]);
+        let opcoes = opcoes_joaju(&duble.url);
+        std::env::set_var("FUXICO_DISABLE_DIAGRAMS", "1");
+        assert_eq!(
+            renderizar_diagrama_joaju("graphviz", "digraph{}", &opcoes),
+            None
+        );
+        std::env::set_var("FUXICO_DISABLE_DIAGRAMS", "0");
+        assert_eq!(
+            renderizar_diagrama_joaju("graphviz", "digraph{}", &opcoes),
+            Some("<svg>env</svg>".to_string())
+        );
+        std::env::remove_var("FUXICO_DISABLE_DIAGRAMS");
+    }
 }
