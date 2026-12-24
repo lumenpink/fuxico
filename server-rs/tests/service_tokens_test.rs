@@ -517,7 +517,8 @@ fn gist_e_painel_por_token_de_servico_respeitam_escopo() {
         b"",
     );
     assert_eq!(
-        gist_get.status, 403,
+        gist_get.status,
+        403,
         "GET /api/gist com files.write: {}",
         gist_get.texto()
     );
