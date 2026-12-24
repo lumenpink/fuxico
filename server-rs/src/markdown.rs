@@ -3057,5 +3057,18 @@ mod tests {
 
         // caso: footnote-fim
         conferir("Texto[^a].\n\n[^a]: nota final\n    continuação indentada", "<p>Texto<sup class=\"footnote-ref\"><a href=\"#fn-a\" id=\"fnref-a\">[a]</a></sup>.</p>\n<section class=\"footnotes\"><hr><ol><li id=\"fn-a\">nota final continuação indentada <a href=\"#fnref-a\" class=\"footnote-backref\">↩</a></li></ol></section>", &[]);
+
+        // caso: lista-espacos-fecha — linha só de espaços (4) fecha a lista
+        // aberta e é consumida por esse ramo: NÃO pode virar bloco de código
+        // indentado vazio na reprocessagem (mira o i += 1 do fecha-lista,
+        // 1326; com *= a linha é relida e o ramo 8.5 a captura como código).
+        conferir(
+            "- item\n    \nDepois.\n",
+            "<ul>\n<li>item</li>\n</ul>\n<p>Depois.</p>",
+            &[],
+        );
+
+        // caso: lista-espacos-fim — idem com a linha de espaços no EOF.
+        conferir("- item\n    ", "<ul>\n<li>item</li>\n</ul>", &[]);
     }
 }
