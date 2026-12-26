@@ -773,10 +773,13 @@ async fn upload(
 
     // 0. Gist multi-arquivo (#79): `files[]`/`files` no multipart
     // ou `type=gist`, como o `handleGistUpload` do PHP.
+    // O PHP só roteia pra gist com `files` em ARRAY (partes
+    // `files[]`) ou `type=gist`: parte `files` sem colchetes cai no
+    // fluxo comum (o `$_FILES['files']` dela não é array).
     let eh_gist = form
         .partes
         .iter()
-        .any(|p| (p.name == "files" || p.name == "files[]") && p.filename.is_some())
+        .any(|p| p.name == "files[]" && p.filename.is_some())
         || form.get("type") == Some("gist");
     if eh_gist {
         return upload_gist(
@@ -1011,10 +1014,10 @@ fn coletar_arquivos_gist(form: &Formulario) -> Vec<(String, Vec<u8>)> {
     let tem_files = form
         .partes
         .iter()
-        .any(|p| (p.name == "files" || p.name == "files[]") && p.filename.is_some());
+        .any(|p| p.name == "files[]" && p.filename.is_some());
     if tem_files {
         for parte in &form.partes {
-            if !(parte.name == "files" || parte.name == "files[]") {
+            if parte.name != "files[]" {
                 continue;
             }
             let Some(nome) = parte.filename.as_deref() else {
@@ -2209,6 +2212,14 @@ impl CorpoApi {
             CorpoApi {
                 fonte: FonteCorpo::Json(json.unwrap_or(proto::JsonVal::Null)),
             }
+        } else if matches!(regra, RegraCorpo::Patch) {
+            // O PHP do PATCH faz `is_array($json) ? $json : $_POST`,
+            // e o `$_POST` de um PATCH/PUT é sempre vazio: sem JSON
+            // objeto/array, nenhum campo existe (achado da ph7 do
+            // #79: corpo de formulário em PATCH não edita nada).
+            CorpoApi {
+                fonte: FonteCorpo::Form(proto::parse_corpo(None, b"")),
+            }
         } else {
             CorpoApi {
                 fonte: FonteCorpo::Form(proto::parse_corpo(
@@ -2633,15 +2644,19 @@ async fn tratar_api(
         }
         let corpo_api = CorpoApi::novo(headers, corpo, RegraCorpo::Padrao);
         let texto_filtro = |nomes: &[&str]| -> Option<String> {
-            for nome in nomes {
-                let c = corpo_api.campo(nome);
-                if c.isset() {
-                    let t = c.texto().trim().to_string();
-                    // `!empty(...)` do PHP: "" e "0" não filtram.
-                    if !t.is_empty() && t != "0" {
-                        return Some(t);
-                    }
-                    return None;
+            // O PHP: `isset($body[n]) && trim((string) $body[n]) !== ''
+            // ? (string) $body[n] : (isset($body[alias]) ? (string)
+            // $body[alias] : null)` — "0" filtra (é termo de busca),
+            // o valor volta sem trim, e o alias entra cru quando o
+            // principal está vazio (achado da ph7 do #79).
+            let principal = corpo_api.campo(nomes[0]);
+            if principal.isset() && !principal.texto().trim().is_empty() {
+                return Some(principal.texto());
+            }
+            if nomes.len() > 1 {
+                let alias = corpo_api.campo(nomes[1]);
+                if alias.isset() {
+                    return Some(alias.texto());
                 }
             }
             None
@@ -3538,7 +3553,16 @@ fn buscar_no_mocambo(url: &str, range: Option<String>) -> Option<RespostaMocambo
                 None
             }
         });
-    let corpo = resp.body_mut().read_to_vec().ok()?;
+    // O `read_to_vec` cru do ureq 3 corta em 10 MiB (MAX_BODY_SIZE
+    // dele); o stream do Mocambo serve arquivos até o teto de
+    // upload da instância — teto explícito acima dele, como no PHP,
+    // que lê o corpo inteiro sem esse limite (#79, ph7).
+    let corpo = resp
+        .body_mut()
+        .with_config()
+        .limit(600 * 1024 * 1024)
+        .read_to_vec()
+        .ok()?;
     Some(RespostaMocambo {
         status,
         content_range,
@@ -4747,6 +4771,11 @@ pub fn app(cfg: Config) -> Router {
         .route("/", axum::routing::any(raiz_any))
         .route("/list", axum::routing::any(list_any))
         .fallback(fallback)
+        // O teto de corpo é o `max_upload_size` da configuração
+        // (500 MiB, como no PHP), aplicado na validação do upload —
+        // sem isto o limite padrão de 2 MiB do extrator `Bytes`
+        // rejeitava com 413 qualquer arquivo maior (#79, ph7).
+        .layer(axum::extract::DefaultBodyLimit::disable())
         .with_state(estado);
     principal.merge(rotas_tokens)
 }
@@ -4860,6 +4889,138 @@ mod tests {
             mocambo_secret: String::new(),
             mocambo_stream_base: String::new(),
             joaju_url: "http://joaju:3000".to_string(),
+        }
+    }
+
+    #[test]
+    fn dos_tempo_bateria_calendario() {
+        // Esperados calculados por calendário gregoriano proléptico
+        // independente (não pelo algoritmo sob teste): data DOS =
+        // (max(ano-1980,0)<<9)|(mês<<5)|dia; hora DOS =
+        // (hora<<11)|(min<<5)|(seg/2). Inclui fronteiras de era/ano
+        // bissexto (1900 e 2100 não bissextos, 2000 bissexto), o
+        // clamp pré-1980, segundos ímpares e o ano 0 (z < 0 e z = 0
+        // no quadro deslocado, conferidos à mão).
+        let casos: &[(i64, u16, u16)] = &[
+            (0, 33, 0),
+            (-1, 415, 49021),
+            (-86400, 415, 0),
+            (315532800, 33, 0),
+            (315532799, 415, 49021),
+            (951782400, 10333, 0),
+            (951868800, 10337, 0),
+            (-2203891200, 97, 0),
+            (-2203977600, 92, 0),
+            (4102444800, 61473, 0),
+            (4354819198, 65439, 49021),
+            (4354819199, 65439, 49021),
+            (-11676096000, 33, 0),
+            (1234567890, 14925, 48111),
+            (1700000000, 22382, 45482),
+            (86399, 33, 49021),
+            (86400, 34, 0),
+            (3600, 33, 2048),
+            (60, 33, 32),
+            (61, 33, 32),
+            (3599, 33, 1917),
+            (45296, 33, 25692),
+            (31535999, 415, 49021),
+            (31536000, 33, 0),
+            (68169600, 93, 0),
+            (68256000, 97, 0),
+            (1672580261, 22049, 27828),
+            (1675172261, 22079, 27828),
+            (1675258661, 22081, 27828),
+            (1677591461, 22108, 27828),
+            (1677677861, 22113, 27828),
+            (1680269861, 22143, 27828),
+            (1680356261, 22145, 27828),
+            (1682861861, 22174, 27828),
+            (1682948261, 22177, 27828),
+            (1685540261, 22207, 27828),
+            (1685626661, 22209, 27828),
+            (1688132261, 22238, 27828),
+            (1688218661, 22241, 27828),
+            (1690810661, 22271, 27828),
+            (1690897061, 22273, 27828),
+            (1693489061, 22303, 27828),
+            (1693575461, 22305, 27828),
+            (1696081061, 22334, 27828),
+            (1696167461, 22337, 27828),
+            (1698759461, 22367, 27828),
+            (1698845861, 22369, 27828),
+            (1701351461, 22398, 27828),
+            (1701437861, 22401, 27828),
+            (1704029861, 22431, 27828),
+            (1704116261, 22561, 27828),
+            (1706708261, 22591, 27828),
+            (1706794661, 22593, 27828),
+            (1709213861, 22621, 27828),
+            (1709300261, 22625, 27828),
+            (1711892261, 22655, 27828),
+            (1711978661, 22657, 27828),
+            (1714484261, 22686, 27828),
+            (1714570661, 22689, 27828),
+            (1717162661, 22719, 27828),
+            (1717249061, 22721, 27828),
+            (1719754661, 22750, 27828),
+            (1719841061, 22753, 27828),
+            (1722433061, 22783, 27828),
+            (1722519461, 22785, 27828),
+            (1725111461, 22815, 27828),
+            (1725197861, 22817, 27828),
+            (1727703461, 22846, 27828),
+            (1727789861, 22849, 27828),
+            (1730381861, 22879, 27828),
+            (1730468261, 22881, 27828),
+            (1732973861, 22910, 27828),
+            (1733060261, 22913, 27828),
+            (1735652261, 22943, 27828),
+            (939746861, 10060, 34292),
+            (2194594957, 30450, 19794),
+            (1816672209, 24315, 14660),
+            (2874716744, 41540, 9014),
+            (1015336873, 11365, 28710),
+            (1350235280, 16718, 35498),
+            (1371636082, 17107, 20523),
+            (3423878927, 50401, 11159),
+            (3289285603, 48250, 21333),
+            (2439259455, 34451, 8327),
+            (981341529, 10821, 5764),
+            (599680996, 4641, 36968),
+            (1822718164, 24389, 13442),
+            (443246106, 2098, 7907),
+            (1176864336, 13970, 5554),
+            (787534182, 7567, 48053),
+            (3432650355, 50506, 36711),
+            (2424687168, 34145, 24984),
+            (3396784177, 49941, 31026),
+            (1642916367, 21559, 11501),
+            (1057318626, 12004, 23715),
+            (2076375970, 28499, 6341),
+            (2382347895, 33501, 23111),
+            (3872007016, 57643, 43976),
+            (3272332996, 47915, 10984),
+            (1895324174, 25654, 30471),
+            (2972090413, 43111, 9478),
+            (3827479502, 56975, 26017),
+            (710545253, 6375, 44314),
+            (1956750952, 26659, 28410),
+            (772219723, 7381, 35733),
+            (1430998070, 18087, 23417),
+            (3664523811, 54350, 23065),
+            (4194202023, 62845, 225),
+            (2403074201, 33880, 17556),
+            (491808851, 2818, 11333),
+            (3356244663, 49321, 20833),
+            (4233901535, 63586, 23985),
+            (3296956103, 48343, 10507),
+            (1740846725, 23137, 33794),
+            (-62162121600, 93, 0),
+            (-62162035200, 97, 0),
+        ];
+        for &(ts, data, hora) in casos {
+            assert_eq!(dos_tempo(ts), (data, hora), "ts={ts}");
         }
     }
 
@@ -5018,5 +5179,525 @@ mod tests {
         assert!(out.contains("<title>hello.txt - Fuxico Pré-Download</title>"));
         assert!(out.contains("(19 B, text/plain)"));
         assert!(out.contains("/abcde/r"));
+    }
+    // ---------- baterias da rodada 4 da ph7 (lib.rs) ----------
+
+    #[test]
+    fn php_filter_bool_bateria() {
+        for v in [
+            "1", "true", "TRUE", " True ", "on", "ON", "yes", "YES", "oN",
+        ] {
+            assert!(php_filter_bool(v), "{v:?} devia ser true");
+        }
+        for v in ["0", "false", "off", "no", "", "2", "sim", "verdade", " "] {
+            assert!(!php_filter_bool(v), "{v:?} devia ser false");
+        }
+    }
+
+    #[test]
+    fn config_from_env_bateria() {
+        // Limpa antes e depois: nenhum outro teste desta suíte lê o
+        // ambiente, e o `from_env` é o único leitor.
+        let vars = [
+            "FUXICO_PUBLIC_MODE",
+            "FUXICO_MAX_UPLOAD_SIZE",
+            "FUXICO_LANG",
+            "FUXICO_AUTH_TOKENS",
+            "FUXICO_RS_ADDR",
+            "FUXICO_DATA_DIR",
+            "FUXICO_TOKENS_DB_PATH",
+            "FUXICO_BASE_URL",
+            "FUXICO_SLUG_LENGTH",
+            "FUXICO_SECRET_SLUG_LENGTH",
+            "FUXICO_MOCAMBO_SECRET",
+            "FUXICO_MOCAMBO_STREAM_BASE_URL",
+            "FUXICO_JOAJU_URL",
+        ];
+        for v in vars {
+            std::env::remove_var(v);
+        }
+        std::env::set_var("FUXICO_LANG", "PT");
+        assert_eq!(Config::from_env().lang_env.as_deref(), Some("pt"));
+        std::env::set_var("FUXICO_LANG", "en");
+        assert_eq!(Config::from_env().lang_env.as_deref(), Some("en"));
+        std::env::set_var("FUXICO_LANG", "fr");
+        assert_eq!(Config::from_env().lang_env, None);
+        std::env::remove_var("FUXICO_LANG");
+        std::env::set_var("FUXICO_AUTH_TOKENS", " alfa ,, beta ,");
+        assert_eq!(
+            Config::from_env().auth_tokens,
+            vec!["alfa".to_string(), "beta".to_string()]
+        );
+        std::env::remove_var("FUXICO_AUTH_TOKENS");
+        std::env::set_var("FUXICO_TOKENS_DB_PATH", "");
+        let c = Config::from_env();
+        assert_eq!(c.tokens_db_path, c.db_path);
+        std::env::set_var("FUXICO_TOKENS_DB_PATH", "/tmp/fuxico-tokens-x.sqlite");
+        assert_eq!(
+            Config::from_env().tokens_db_path,
+            PathBuf::from("/tmp/fuxico-tokens-x.sqlite")
+        );
+        std::env::remove_var("FUXICO_TOKENS_DB_PATH");
+        std::env::set_var("FUXICO_BASE_URL", "");
+        assert_eq!(Config::from_env().base_url, None);
+        std::env::set_var("FUXICO_BASE_URL", "https://exemplo.com");
+        assert_eq!(
+            Config::from_env().base_url.as_deref(),
+            Some("https://exemplo.com")
+        );
+        std::env::remove_var("FUXICO_BASE_URL");
+        std::env::set_var("FUXICO_PUBLIC_MODE", "yes");
+        assert!(Config::from_env().public_mode);
+        std::env::set_var("FUXICO_PUBLIC_MODE", "0");
+        assert!(!Config::from_env().public_mode);
+        std::env::remove_var("FUXICO_PUBLIC_MODE");
+        std::env::set_var("FUXICO_JOAJU_URL", "");
+        assert_eq!(Config::from_env().joaju_url, "http://joaju:3000");
+        std::env::set_var("FUXICO_JOAJU_URL", "http://joaju.local:9000/");
+        assert_eq!(Config::from_env().joaju_url, "http://joaju.local:9000");
+        std::env::remove_var("FUXICO_JOAJU_URL");
+        for v in vars {
+            std::env::remove_var(v);
+        }
+    }
+
+    #[test]
+    fn detect_lang_bateria() {
+        let h = HeaderMap::new();
+        let q = HashMap::new();
+        let mut c = cfg();
+        let mut q1 = HashMap::new();
+        q1.insert("lang".to_string(), "pt".to_string());
+        assert_eq!(detect_lang(&q1, &h, &c), Lang::Pt);
+        q1.insert("lang".to_string(), "PT".to_string());
+        assert_eq!(detect_lang(&q1, &h, &c), Lang::Pt);
+        q1.insert("lang".to_string(), "en".to_string());
+        assert_eq!(detect_lang(&q1, &h, &c), Lang::En);
+        q1.insert("lang".to_string(), "fr".to_string());
+        assert_eq!(detect_lang(&q1, &h, &c), Lang::En);
+        c.lang_env = Some("pt".to_string());
+        assert_eq!(detect_lang(&q, &h, &c), Lang::Pt);
+        c.lang_env = Some("en".to_string());
+        assert_eq!(detect_lang(&q, &h, &c), Lang::En);
+        c.lang_env = None;
+        let mut h1 = HeaderMap::new();
+        h1.insert(
+            header::ACCEPT_LANGUAGE,
+            "en-US,en;q=0.9,pt;q=0.5".parse().unwrap(),
+        );
+        assert_eq!(detect_lang(&q, &h1, &c), Lang::Pt);
+        h1.insert(header::ACCEPT_LANGUAGE, "fr-FR,de;q=0.8".parse().unwrap());
+        assert_eq!(detect_lang(&q, &h1, &c), Lang::En);
+        h1.insert(header::ACCEPT_LANGUAGE, "pt-BR".parse().unwrap());
+        assert_eq!(detect_lang(&q, &h1, &c), Lang::Pt);
+        h1.insert(header::ACCEPT_LANGUAGE, "es,pt;q=0.9".parse().unwrap());
+        assert_eq!(detect_lang(&q, &h1, &c), Lang::Pt);
+    }
+
+    #[test]
+    fn base_url_bateria() {
+        let mut c = cfg();
+        let mut h = HeaderMap::new();
+        h.insert(header::HOST, "exemplo.com".parse().unwrap());
+        assert_eq!(base_url(&c, &h), "http://exemplo.com");
+        h.insert("x-forwarded-proto", "https".parse().unwrap());
+        assert_eq!(base_url(&c, &h), "https://exemplo.com");
+        h.insert("x-forwarded-proto", "http".parse().unwrap());
+        assert_eq!(base_url(&c, &h), "http://exemplo.com");
+        let h2 = HeaderMap::new();
+        assert_eq!(base_url(&c, &h2), "http://localhost");
+        c.base_url = Some("https://fixo.com/".to_string());
+        assert_eq!(base_url(&c, &h), "https://fixo.com");
+    }
+
+    #[test]
+    fn wants_html_e_nao_portada() {
+        let mut h = HeaderMap::new();
+        assert!(!wants_html(&h));
+        h.insert(header::ACCEPT, "application/json".parse().unwrap());
+        assert!(!wants_html(&h));
+        h.insert(
+            header::ACCEPT,
+            "text/html,application/xhtml+xml".parse().unwrap(),
+        );
+        assert!(wants_html(&h));
+        assert_eq!(nao_portada().status(), StatusCode::NOT_IMPLEMENTED);
+    }
+
+    #[test]
+    fn gerar_slug_propriedades() {
+        let dir = std::env::temp_dir().join("fuxico-rs-slug-test");
+        let db = Db::new(dir.join("fuxico.sqlite"));
+        let c = cfg();
+        let mut vistos = std::collections::HashSet::new();
+        for _ in 0..50 {
+            let s = gerar_slug(&db, false, &c);
+            assert_eq!(s.len(), 5);
+            assert!(s.bytes().all(|b| CHARS_SLUG.contains(&b)));
+            vistos.insert(s);
+        }
+        assert!(vistos.len() > 1, "slugs devem variar: {vistos:?}");
+        assert_eq!(gerar_slug(&db, true, &c).len(), 16);
+    }
+
+    fn estado_temp(rotulo: &str) -> (Estado, PathBuf) {
+        let base =
+            std::env::temp_dir().join(format!("fuxico-rs-estado-{rotulo}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let mut c = cfg();
+        c.data_dir = base.clone();
+        c.files_dir = base.join("files");
+        c.db_path = base.join("fuxico.sqlite");
+        c.tokens_db_path = base.join("tokens.sqlite");
+        std::fs::create_dir_all(&c.files_dir).unwrap();
+        let loja = LojaSqlite::abrir(&c.tokens_db_path).unwrap();
+        let st = Estado {
+            db: Db::new(base.join("fuxico.sqlite")),
+            cfg: c,
+            tokens: Mutex::new(novo_servico(loja)),
+        };
+        (st, base)
+    }
+
+    fn item_base(slug: &str) -> Item {
+        Item {
+            id: "1".into(),
+            slug: slug.into(),
+            original_name: None,
+            tipo: "file".into(),
+            target_url: None,
+            file_path: Some("arq.bin".into()),
+            mime_type: None,
+            size: 1,
+            x_token: "tok".into(),
+            is_oneshot: false,
+            max_downloads: None,
+            hash: None,
+            expires_at: None,
+            created_at: 0,
+            views: 0,
+            user_id: None,
+            source: "native".into(),
+            mocambo_meta: None,
+            data: None,
+        }
+    }
+
+    #[test]
+    fn apagar_arquivos_item_remove_tudo() {
+        let (st, base) = estado_temp("apagar");
+        let files = st.cfg.files_dir.clone();
+        for nome in ["arq.bin", "abc.html", "abc.pdf", "abc.zip"] {
+            std::fs::write(files.join(nome), b"x").unwrap();
+        }
+        for dir in ["abc_assets", "abc_gist"] {
+            std::fs::create_dir_all(files.join(dir)).unwrap();
+            std::fs::write(files.join(dir).join("dentro.txt"), b"x").unwrap();
+        }
+        let repo = st.cfg.data_dir.join("repos").join("abc.git");
+        std::fs::create_dir_all(&repo).unwrap();
+        st.apagar_arquivos_item(&item_base("abc"));
+        for nome in ["arq.bin", "abc.html", "abc.pdf", "abc.zip"] {
+            assert!(!files.join(nome).exists(), "{nome} devia sumir");
+        }
+        for dir in ["abc_assets", "abc_gist"] {
+            assert!(!files.join(dir).exists(), "{dir} devia sumir");
+        }
+        assert!(!repo.exists(), "repo devia sumir");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn purgar_expirados_remove_so_os_vencidos() {
+        let (st, base) = estado_temp("purgar");
+        let files = st.cfg.files_dir.clone();
+        std::fs::write(files.join("arq.bin"), b"x").unwrap();
+        let vencido = NovoItem {
+            slug: "velho".into(),
+            original_name: None,
+            tipo: "file".into(),
+            target_url: None,
+            file_path: Some("arq.bin".into()),
+            mime_type: None,
+            size: 1,
+            x_token: "tok".into(),
+            is_oneshot: false,
+            expires_at: Some(agora() - 10),
+            user_id: None,
+            data: None,
+        };
+        let vivo = NovoItem {
+            slug: "novo".into(),
+            original_name: None,
+            tipo: "file".into(),
+            target_url: None,
+            file_path: None,
+            mime_type: None,
+            size: 1,
+            x_token: "tok".into(),
+            is_oneshot: false,
+            expires_at: Some(agora() + 100_000),
+            user_id: None,
+            data: None,
+        };
+        assert!(st.db.create_item(&vencido, "1", agora()));
+        assert!(st.db.create_item(&vivo, "2", agora()));
+        st.purgar_expirados();
+        assert!(st.db.find_by_slug("velho").is_none(), "vencido some");
+        assert!(st.db.find_by_slug("novo").is_some(), "vivo fica");
+        assert!(!files.join("arq.bin").exists(), "arquivo do vencido some");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn url_stream_valida_bateria() {
+        let base = "https://moca.exemplo.com";
+        let tok = "moca_tok_abc123";
+        let url = format!("{base}/api/internal/stream/{tok}");
+        assert!(url_stream_valida(base, Some(&url), Some(tok)));
+        assert!(!url_stream_valida(base, None, Some(tok)));
+        assert!(!url_stream_valida(base, Some(&url), None));
+        assert!(!url_stream_valida("", Some(&url), Some(tok)));
+        assert!(!url_stream_valida(base, Some(&url), Some("abc123")));
+        assert!(!url_stream_valida(base, Some(&url), Some("moca_tok_abcde")));
+        let t6 = "moca_tok_abcdef";
+        let u6 = format!("{base}/api/internal/stream/{t6}");
+        assert!(url_stream_valida(base, Some(&u6), Some(t6)));
+        let t128 = format!("moca_tok_{}", "a".repeat(128));
+        let u128 = format!("{base}/api/internal/stream/{t128}");
+        assert!(url_stream_valida(base, Some(&u128), Some(&t128)));
+        let t129 = format!("moca_tok_{}", "a".repeat(129));
+        let u129 = format!("{base}/api/internal/stream/{t129}");
+        assert!(!url_stream_valida(base, Some(&u129), Some(&t129)));
+        assert!(!url_stream_valida(
+            base,
+            Some(&url),
+            Some("moca_tok_abc.123")
+        ));
+        assert!(!url_stream_valida(
+            base,
+            Some(&url),
+            Some("moca_tok_abc/123")
+        ));
+        let tok_ok = "moca_tok_aB3-_x";
+        let u_ok = format!("{base}/api/internal/stream/{tok_ok}");
+        assert!(url_stream_valida(base, Some(&u_ok), Some(tok_ok)));
+        assert!(!url_stream_valida(
+            "moca.exemplo.com",
+            Some(&url),
+            Some(tok)
+        ));
+        let base_ftp = "ftp://moca.exemplo.com";
+        let u_ftp = format!("{base_ftp}/api/internal/stream/{tok}");
+        assert!(!url_stream_valida(base_ftp, Some(&u_ftp), Some(tok)));
+        assert!(!url_stream_valida(
+            "http://",
+            Some("http:///api/internal/stream/moca_tok_abc123"),
+            Some(tok)
+        ));
+        assert!(!url_stream_valida(
+            base,
+            Some("https://moca.exemplo.com/api/internal/stream/moca_tok_outro1"),
+            Some(tok)
+        ));
+        assert!(!url_stream_valida(
+            base,
+            Some(&format!("{url}/")),
+            Some(tok)
+        ));
+    }
+
+    #[test]
+    fn content_range_baterias() {
+        assert!(content_range_estrela_valido("bytes */123"));
+        assert!(content_range_estrela_valido("bytes */*"));
+        assert!(!content_range_estrela_valido("bytes */"));
+        assert!(!content_range_estrela_valido("bytes */12a"));
+        assert!(!content_range_estrela_valido("bytes */ 12"));
+        assert!(!content_range_estrela_valido("bytes * /12"));
+        assert!(!content_range_estrela_valido("bytes 0-1/12"));
+        assert!(!content_range_estrela_valido(""));
+        assert_eq!(content_range_206("bytes 0-99/200"), Some((0, 99)));
+        assert_eq!(content_range_206("bytes 0-99/*"), Some((0, 99)));
+        assert_eq!(content_range_206("bytes 0-99/"), Some((0, 99)));
+        assert_eq!(content_range_206("bytes 00-09/10"), Some((0, 9)));
+        assert_eq!(content_range_206("bytes 1-2/3/4"), Some((1, 2)));
+        assert_eq!(content_range_206("bytes -99/200"), None);
+        assert_eq!(content_range_206("bytes 0-/200"), None);
+        assert_eq!(content_range_206("bytes 0-99"), None);
+        assert_eq!(content_range_206("bytes 0 -99/200"), None);
+        assert_eq!(content_range_206("bytes 0-9a/200"), None);
+        assert_eq!(content_range_206("bytes 99999999999999999999-1/2"), None);
+        assert_eq!(content_range_206(""), None);
+        // O sinal `+` passa no parse::<i64> mas não no dígito ASCII:
+        // a guarda de dígitos é quem barra.
+        assert_eq!(content_range_206("bytes +5-99/200"), None);
+        assert_eq!(content_range_206("bytes 5-+99/200"), None);
+    }
+
+    #[test]
+    fn faixa_stream_sinais_e_cabecalho() {
+        assert!(faixa_stream("bytes=+5-10").is_none());
+        assert!(faixa_stream("bytes=5-+10").is_none());
+        assert!(matches!(
+            faixa_stream("bytes=-5"),
+            Some(FaixaStream::Sufixo(5))
+        ));
+        assert_eq!(
+            faixa_stream("bytes=-5").map(|f| f.cabecalho()),
+            Some("bytes=-5".to_string())
+        );
+        assert_eq!(
+            faixa_stream("bytes=5-").map(|f| f.cabecalho()),
+            Some("bytes=5-".to_string())
+        );
+        assert_eq!(
+            faixa_stream("bytes=5-9").map(|f| f.cabecalho()),
+            Some("bytes=5-9".to_string())
+        );
+    }
+
+    #[test]
+    fn faixa_range_deslocada() {
+        assert_eq!(
+            faixa_range("xbytes=1-2"),
+            Some(("1".to_string(), "2".to_string()))
+        );
+        assert_eq!(
+            faixa_range("bytes=abc bytes=3-7"),
+            Some(("3".to_string(), "7".to_string()))
+        );
+        assert_eq!(
+            faixa_range("prefixo bytes= 10-20 fim"),
+            Some(("10".to_string(), "20".to_string()))
+        );
+        assert_eq!(
+            faixa_range("BYTES=3-4"),
+            Some(("3".to_string(), "4".to_string()))
+        );
+    }
+
+    #[test]
+    fn campo_e_filtro_baterias() {
+        use proto::JsonVal;
+        assert!(!Campo::Ausente.existe());
+        assert!(Campo::Json(JsonVal::Null).existe());
+        assert!(Campo::Texto(String::new()).existe());
+        assert!(!Campo::Ausente.isset());
+        assert!(!Campo::Json(JsonVal::Null).isset());
+        assert!(Campo::Json(JsonVal::Bool(false)).isset());
+        assert!(Campo::Texto("".to_string()).isset());
+        assert_eq!(Campo::Ausente.texto(), "");
+        assert_eq!(Campo::Json(JsonVal::Bool(true)).texto(), "1");
+        assert_eq!(Campo::Json(JsonVal::Bool(false)).texto(), "");
+        assert_eq!(Campo::Json(JsonVal::Str("x".into())).texto(), "x");
+        assert_eq!(Campo::Texto("y".to_string()).texto(), "y");
+        assert_eq!(Campo::Ausente.inteiro(), 0);
+        assert_eq!(Campo::Texto("42".to_string()).inteiro(), 42);
+        assert_eq!(Campo::Texto("-7".to_string()).inteiro(), -7);
+        assert_eq!(Campo::Json(JsonVal::Bool(true)).inteiro(), 1);
+        assert_eq!(Campo::Json(JsonVal::Num("3.9".into(), 3.9)).inteiro(), 3);
+        assert!(!Campo::Ausente.nao_vazio());
+        assert!(!Campo::Texto("".to_string()).nao_vazio());
+        assert!(!Campo::Texto("0".to_string()).nao_vazio());
+        assert!(Campo::Texto("00".to_string()).nao_vazio());
+        assert!(Campo::Texto("x".to_string()).nao_vazio());
+        assert!(!Campo::Json(JsonVal::Num("0".into(), 0.0)).nao_vazio());
+        assert!(Campo::Json(JsonVal::Num("2".into(), 2.0)).nao_vazio());
+        assert!(Campo::Ausente.json().is_none());
+        assert!(Campo::Texto("x".to_string()).json().is_none());
+        assert!(matches!(
+            Campo::Json(JsonVal::Null).json(),
+            Some(JsonVal::Null)
+        ));
+        assert!(filtro_bool(&Campo::Json(JsonVal::Bool(true))));
+        assert!(!filtro_bool(&Campo::Json(JsonVal::Bool(false))));
+        assert!(filtro_bool(&Campo::Json(JsonVal::Num("1".into(), 1.0))));
+        assert!(!filtro_bool(&Campo::Json(JsonVal::Num("2".into(), 2.0))));
+        assert!(!filtro_bool(&Campo::Json(JsonVal::Num("0".into(), 0.0))));
+        assert!(filtro_bool(&Campo::Json(JsonVal::Str("yes".into()))));
+        assert!(filtro_bool(&Campo::Texto("ON".to_string())));
+        assert!(!filtro_bool(&Campo::Texto("off".to_string())));
+        assert!(!filtro_bool(&Campo::Texto("".to_string())));
+        assert!(!filtro_bool(&Campo::Json(JsonVal::Null)));
+        assert!(!filtro_bool(&Campo::Ausente));
+        assert_eq!(
+            campo_numerico(&Campo::Json(JsonVal::Num("3.9".into(), 3.9))),
+            Some(3)
+        );
+        assert_eq!(campo_numerico(&Campo::Texto("42".to_string())), Some(42));
+        assert_eq!(
+            campo_numerico(&Campo::Json(JsonVal::Str("4.9".into()))),
+            Some(4)
+        );
+        assert_eq!(campo_numerico(&Campo::Texto("abc".to_string())), None);
+        assert_eq!(campo_numerico(&Campo::Texto("".to_string())), None);
+        assert_eq!(campo_numerico(&Campo::Json(JsonVal::Bool(true))), None);
+        assert_eq!(campo_numerico(&Campo::Ausente), None);
+    }
+
+    #[test]
+    fn ts_filtro_fronteiras() {
+        assert_eq!(ts_filtro("1980-01-01", false), Some(315_532_800));
+        assert_eq!(ts_filtro("1970-01-01", false), Some(0));
+        assert_eq!(ts_filtro("1969-12-31", false), Some(-86_400));
+        assert_eq!(ts_filtro("1969-12-31", true), Some(-1));
+        assert_eq!(ts_filtro("2000-02-29", false), Some(951_782_400));
+        assert_eq!(ts_filtro("1900-03-01", false), Some(-2_203_891_200));
+        assert_eq!(ts_filtro("0001-01-01", false), Some(-62_135_596_800));
+        assert_eq!(ts_filtro("2023-01-15", false), Some(1_673_740_800));
+        assert_eq!(ts_filtro("0000-01-15", false), Some(-62_166_009_600));
+        assert_eq!(ts_filtro("2100-03-01", false), Some(4_107_542_400));
+        // 31 de fevereiro rola para 3 de março, como no `strtotime`.
+        assert_eq!(ts_filtro("2023-02-31", false), Some(1_677_801_600));
+        assert_eq!(ts_filtro("2023-13-01", false), None);
+        assert_eq!(ts_filtro("2023-00-01", false), None);
+        assert_eq!(ts_filtro("2023-01-00", false), None);
+        assert_eq!(ts_filtro("2023-01-32", false), None);
+        assert_eq!(ts_filtro("2023/11/14", false), None);
+        assert_eq!(ts_filtro("2023-1-14", false), None);
+        assert_eq!(ts_filtro("2023-11-144", false), None);
+        assert_eq!(ts_filtro("2023/11-14", false), None);
+        assert_eq!(ts_filtro("20231114", false), Some(20_231_114));
+        assert_eq!(ts_filtro(" 2023-11-14 ", false), Some(1_699_920_000));
+        assert_eq!(ts_filtro(" +42 ", false), Some(42));
+        assert_eq!(ts_filtro("1e3", false), Some(1));
+    }
+
+    #[test]
+    fn segmento_usuario_bateria() {
+        assert_eq!(segmento_usuario("users/abc", ""), Some("abc".to_string()));
+        assert_eq!(
+            segmento_usuario("users/abc/token", "token"),
+            Some("abc".to_string())
+        );
+        assert_eq!(segmento_usuario("users/abc", "token"), None);
+        assert_eq!(segmento_usuario("users/", ""), None);
+        assert_eq!(segmento_usuario("users/a.b", ""), None);
+        assert_eq!(
+            segmento_usuario("users/a_b-c", ""),
+            Some("a_b-c".to_string())
+        );
+        assert_eq!(segmento_usuario("users/abc/token", ""), None);
+        assert_eq!(segmento_usuario("outros/abc", ""), None);
+        assert_eq!(segmento_usuario("users/abc/", "token"), None);
+        assert_eq!(segmento_usuario("users/é", ""), None);
+    }
+
+    #[test]
+    fn url_valida_bateria() {
+        assert!(url_valida("https://exemplo.com"));
+        assert!(url_valida("http://a"));
+        assert!(url_valida("a+b-c.d://h"));
+        assert!(url_valida("ftp://h/p?q#f"));
+        assert!(!url_valida("exemplo.com"));
+        assert!(!url_valida("://x"));
+        assert!(!url_valida("1http://x"));
+        assert!(!url_valida("ht tp://x"));
+        assert!(!url_valida("http://"));
+        assert!(!url_valida("http:///p"));
+        assert!(!url_valida(""));
+        assert!(!url_valida("http://h "));
+        assert!(!url_valida("http://ho st/"));
     }
 }
