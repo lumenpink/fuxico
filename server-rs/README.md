@@ -5,16 +5,17 @@ desenho #74. A regra de ouro: **a interface é a do PHP, intacta**. Mesmas
 rotas, mesmos corpos, mesmos status; a paridade é provada por testes contra
 o PHP real, não por promessa.
 
-Estado: fatias 1 (#76), 2 (#77), 3 (#78) e 4 (#80) cobertas. A
-fatia 5 (#79) teve todas as sub-fatias de porte entregues em PRs
+Estado: fatias 1 (#76), 2 (#77), 3 (#78), 4 (#80), 5 (#79) e 6
+(#81) cobertas — a paridade com o PHP está completa. A fatia 5
+(#79) teve todas as sub-fatias de porte entregues em PRs
 separados: a página de planilha compartilhada, o renderer
 Markdown, os fluxos de documento/zine (upload com marca `doc`,
 GET de doc com rebake, rebake no PATCH e PDF via Joaju) e os
-fluxos de gist (a última sub-fatia de porte). O #79 segue aberto
-só pelo fechamento (restante da suíte, mutação ph7 completa e
-laudo ph9). Da fatia 1: raiz (banner de
-texto e Web UI em pt/en, com modo público e tamanho máximo da
-configuração), 401 do `/list`, 404 de item e de card OG, 405 na raiz.
+fluxos de gist (a última sub-fatia de porte). A fatia 6 (#81) é
+o Git HTTP smart protocol, com contrato próprio abaixo. Da
+fatia 1: raiz (banner de texto e Web UI em pt/en, com modo
+público e tamanho máximo da configuração), 401 do `/list`, 404
+de item e de card OG, 405 na raiz.
 
 Da fatia 2 (#77, grupo uploads e downloads — protocolos em
 `docs/PROTOCOLS.md` §§1–2), sobre o **mesmo banco SQLite e a mesma pasta
@@ -456,6 +457,11 @@ sobre o mesmo banco e a mesma pasta de dados:
   `number_format(x, 1)`, data com `date('Y-m-d H:i:s')` e o
   README renderizado pelo `markdown::analisar` com as opções
   padrão. Título `''` ou igual ao slug vira o próprio slug.
+  Os assados de criação e de push-to-create chamam o render
+  com o array literal `['has_commits' => false]` do PHP — o
+  tamanho sai `0.0 KB` mesmo com o esqueleto do repo em disco;
+  os rebakes (push com sucesso e GET por ausência) usam os
+  metadados reais.
 - Diferença consciente: o `resolveAuth` do PHP não conhece
   tokens de serviço; o do server-rs tem o ramo Cara-Crachá
   (#91) na frente, então um token de serviço com escopo
@@ -483,12 +489,13 @@ Configuração pelas mesmas variáveis do PHP (`FUXICO_PUBLIC_MODE`,
 Testes:
 
 ```sh
-cargo test            # unitários + paridade (fatias 1, 2, 3 e o ponto de planilhas)
+cargo test            # unitários + paridade (todas as fatias)
 cargo test --test parity_test   # paridade da fatia 1 contra o PHP real (pede php no PATH)
 cargo test --test parity_uploads_test   # paridade da fatia 2 (uploads/downloads)
 cargo test --test parity_api_test   # paridade da fatia 3 (painel, APIs e share do Mocambo)
 cargo test --test parity_planilha_test   # ponto tipado do render (#80): biblioteca × binário de referência (JOAJU_PLANILHAS_BIN aponta outro binário)
 cargo test --test parity_gist_doc_test   # paridade da fatia 5 (#79): gists, documentos Markdown e página de planilha contra o PHP real
+cargo test --test parity_git_test   # paridade da fatia 6 (#81): Git HTTP contra o PHP real, com clone e push reais (pede php e git no PATH)
 ```
 
 A primeira compilação baixa a `joaju-planilhas` (e o IronCalc dela)

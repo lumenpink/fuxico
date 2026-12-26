@@ -5372,7 +5372,31 @@ async fn fallback(
     plain(StatusCode::METHOD_NOT_ALLOWED, "Method Not Allowed\n")
 }
 
+/// `Storage::ensureDirectories` + `protectDirectory` do PHP:
+/// as pastas de dados, de arquivos e de repos existem e ganham
+/// `.htaccess` e `index.html` de proteção quando faltam.
+fn garantir_estrutura(cfg: &Config) {
+    const HTACCESS: &str = "# Fuxico Security Lockdown\n# Prevent direct web access to internal data and files\n<IfModule mod_authz_core.c>\n    Require all denied\n</IfModule>\n<IfModule !mod_authz_core.c>\n    Deny from all\n</IfModule>\n";
+    const INDEX: &str = "<!DOCTYPE html><html><head><title>403 Forbidden</title></head><body><h1>403 Forbidden</h1><p>Direct access denied.</p></body></html>";
+    for dir in [
+        cfg.data_dir.clone(),
+        cfg.files_dir.clone(),
+        cfg.data_dir.join("repos"),
+    ] {
+        let _ = std::fs::create_dir_all(&dir);
+        let ht = dir.join(".htaccess");
+        if !ht.exists() {
+            let _ = std::fs::write(&ht, HTACCESS);
+        }
+        let idx = dir.join("index.html");
+        if !idx.exists() {
+            let _ = std::fs::write(&idx, INDEX);
+        }
+    }
+}
+
 pub fn app(cfg: Config) -> Router {
+    garantir_estrutura(&cfg);
     let db = Db::new(cfg.db_path.clone());
     // Cara-Crachá (#91): duas instâncias do núcleo sobre a mesma
     // loja — uma para o adaptador axum da gestão (rotas do contrato
