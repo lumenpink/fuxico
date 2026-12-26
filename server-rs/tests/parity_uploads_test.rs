@@ -594,3 +594,917 @@ fn paridade_uploads_e_downloads_com_o_php_real() {
 
     let _ = std::fs::remove_dir_all(&dados);
 }
+
+/// Sobe o par PHP+RS com pasta própria (matriz da rodada 4).
+fn sobe_par_matriz(rotulo: &str) -> (u16, u16, Guarda, Guarda, PathBuf) {
+    let raiz = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..");
+    let server_php = raiz.join("server-php");
+    let dados = std::env::temp_dir().join(format!(
+        "fuxico-rs-paridade77{rotulo}-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dados);
+    std::fs::create_dir_all(&dados).unwrap();
+    let dados_str = dados.to_str().unwrap().to_string();
+    let porta_php = porta_livre();
+    let g1 = Guarda(
+        Command::new("php")
+            .args([
+                "-S",
+                &format!("127.0.0.1:{porta_php}"),
+                "-t",
+                server_php.to_str().unwrap(),
+                server_php.join("index.php").to_str().unwrap(),
+            ])
+            .env("FUXICO_DATA_DIR", &dados_str)
+            .env("FUXICO_AUTH_TOKENS", FICHA)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("sobe o PHP"),
+    );
+    espera_pronto(porta_php, "PHP");
+    let porta_rs = porta_livre();
+    let g2 = Guarda(
+        Command::new(env!("CARGO_BIN_EXE_fuxico-server-rs"))
+            .env("FUXICO_RS_ADDR", format!("127.0.0.1:{porta_rs}"))
+            .env("FUXICO_DATA_DIR", &dados_str)
+            .env("FUXICO_AUTH_TOKENS", FICHA)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("sobe o server-rs"),
+    );
+    espera_pronto(porta_rs, "server-rs");
+    (porta_php, porta_rs, g1, g2, dados)
+}
+
+fn iguais_up(php: &Resp, rs: &Resp, rotulo: &str) {
+    assert_eq!(rs.status, php.status, "{rotulo}: status");
+    assert_eq!(
+        rs.body,
+        php.body,
+        "{rotulo}: corpo\nphp: {}\nrs:  {}",
+        php.texto(),
+        rs.texto()
+    );
+}
+
+/// Matriz de uploads e do fallback (rodada 4 da ph7 do #79):
+/// troca pela dona, marcas de oneshot e de doc, assets, encurtar,
+/// DELETE/gestão rustypaste, queima de links e de arquivos,
+/// /list e pré-downloads de áudio/vídeo.
+#[test]
+fn paridade_uploads_e_fallback_matriz() {
+    if Command::new("php")
+        .arg("-v")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map(|s| !s.success())
+        .unwrap_or(true)
+    {
+        eprintln!("php ausente no PATH: teste de paridade ignorado");
+        return;
+    }
+    let (php, rs, _g1, _g2, _dados) = sobe_par_matriz("b");
+    let mestre: &[(&str, &str)] = &[AUTH];
+    let json_ct: (&str, &str) = ("Content-Type", "application/json");
+
+    // Usuárias maria e outra, criadas pela API.
+    for (nome, ficha) in [("maria", "ficha-da-maria"), ("outra", "ficha-da-outra")] {
+        let corpo = format!("{{\"username\":\"{nome}\",\"token\":\"{ficha}\"}}");
+        let r = pedido(
+            php,
+            "POST",
+            "/api/users",
+            &[AUTH, json_ct],
+            corpo.as_bytes(),
+        );
+        assert_eq!(r.status, 201, "cria {nome}: {}", r.texto());
+    }
+    let maria: &[(&str, &str)] = &[("Authorization", "Bearer ficha-da-maria")];
+    let outra: &[(&str, &str)] = &[("Authorization", "Bearer ficha-da-outra")];
+    let sobe_com_extra = |porta: u16,
+                          auth: &[(&str, &str)],
+                          campos: &[(&str, &str)],
+                          arquivo: Option<(&str, &str, &[u8])>,
+                          extra: &[(&str, &str)]| {
+        let (ct, corpo) = multipart(campos, arquivo);
+        let mut hs: Vec<(&str, &str)> = auth.to_vec();
+        hs.push(("Content-Type", ct.as_str()));
+        hs.extend_from_slice(extra);
+        pedido(porta, "POST", "/", &hs, &corpo)
+    };
+    let sobe_com = |porta: u16,
+                    auth: &[(&str, &str)],
+                    campos: &[(&str, &str)],
+                    arquivo: Option<(&str, &str, &[u8])>| {
+        sobe_com_extra(porta, auth, campos, arquivo, &[])
+    };
+
+    // ---------- troca de arquivo pela dona ----------
+    let up = sobe_com(
+        php,
+        maria,
+        &[("customName", "dono.txt")],
+        Some(("file", "dono.txt", b"versao um\n")),
+    );
+    assert_eq!(up.status, 200, "upload maria: {}", up.texto());
+    let up = sobe_com(
+        rs,
+        maria,
+        &[("customName", "dono.txt")],
+        Some(("file", "dono.txt", b"versao dois\n")),
+    );
+    assert_eq!(up.status, 200, "re-upload da dona: {}", up.texto());
+    let dl = pedido(rs, "GET", "/dono.txt", &[CURL], b"");
+    assert_eq!(dl.body, b"versao dois\n", "conteúdo trocado");
+    let p = sobe_com(
+        php,
+        outra,
+        &[("customName", "dono.txt")],
+        Some(("file", "dono.txt", b"invasao\n")),
+    );
+    let r = sobe_com(
+        rs,
+        outra,
+        &[("customName", "dono.txt")],
+        Some(("file", "dono.txt", b"invasao\n")),
+    );
+    iguais_up(&p, &r, "re-upload de estranha 409");
+    assert_eq!(p.status, 409);
+    let up = sobe_com(
+        rs,
+        mestre,
+        &[("customName", "dono.txt")],
+        Some(("file", "dono.txt", b"versao mestre\n")),
+    );
+    assert_eq!(
+        up.status,
+        200,
+        "mestre troca de qualquer uma: {}",
+        up.texto()
+    );
+    let p = sobe_com(
+        php,
+        maria,
+        &[("customName", "dono.txt")],
+        Some(("file", "dono.txt", b"de novo\n")),
+    );
+    assert_eq!(p.status, 409, "ex-dona não troca mais: {}", p.texto());
+
+    // ---------- marcas de oneshot ----------
+    for (rotulo, campos, arquivo, extra) in [
+        (
+            "oneshot_url",
+            vec![("customName", "q1.txt"), ("oneshot_url", "1")],
+            Some(("file", "q1.txt", b"q1".as_slice())),
+            vec![],
+        ),
+        (
+            "campo oneshot",
+            vec![("customName", "q2.txt")],
+            Some(("oneshot", "q2.txt", b"q2".as_slice())),
+            vec![],
+        ),
+        (
+            "header oneshot",
+            vec![("customName", "q3.txt")],
+            Some(("file", "q3.txt", b"q3".as_slice())),
+            vec![("oneshot", "true")],
+        ),
+    ] {
+        let slug = rotulo.split(' ').next_back().unwrap_or("");
+        let _ = slug;
+        let nome = campos[0].1;
+        let up = sobe_com_extra(rs, mestre, &campos, arquivo, &extra);
+        assert_eq!(up.status, 200, "{rotulo}: {}", up.texto());
+        let base = nome.trim_end_matches(".txt");
+        let d1 = pedido(rs, "GET", &format!("/{base}.txt"), &[CURL], b"");
+        assert_eq!(d1.status, 200, "{rotulo} primeira");
+        let d2 = pedido(php, "GET", &format!("/{base}.txt"), &[CURL], b"");
+        assert_eq!(d2.status, 404, "{rotulo} queimou");
+    }
+
+    // ---------- marcas de doc ----------
+    for (rotulo, caminho, campos, extra) in [
+        (
+            "doc query",
+            "/?doc=1",
+            vec![("customName", "dq.md")],
+            vec![],
+        ),
+        (
+            "doc render",
+            "/",
+            vec![("customName", "dr.md"), ("render", "md")],
+            vec![],
+        ),
+        (
+            "doc header",
+            "/",
+            vec![("customName", "dh.md")],
+            vec![("Fuxico-Doc", "true")],
+        ),
+        (
+            "doc type",
+            "/",
+            vec![("customName", "dt.md"), ("type", "doc")],
+            vec![],
+        ),
+    ] {
+        let (ct, corpo) = multipart(&campos, Some(("file", "fonte.md", b"# T\n\ncorpo\n")));
+        let mut hs: Vec<(&str, &str)> = vec![AUTH, ("Content-Type", ct.as_str())];
+        hs.extend_from_slice(&extra);
+        let up = pedido(rs, "POST", caminho, &hs, &corpo);
+        assert_eq!(up.status, 200, "{rotulo}: {}", up.texto());
+        let nome = campos[0].1.trim_end_matches(".md");
+        let leitura = pedido(
+            php,
+            "PATCH",
+            &format!("/api/items/{nome}"),
+            &[AUTH, json_ct],
+            b"{}",
+        );
+        assert!(
+            leitura.texto().contains("\"type\":\"doc\""),
+            "{rotulo}: tipo doc: {}",
+            leitura.texto()
+        );
+        assert!(
+            leitura
+                .texto()
+                .contains("\"mime_type\":\"text\\/markdown\""),
+            "{rotulo}: mime"
+        );
+    }
+    // Tema acad já no upload.
+    let up = sobe_com(
+        rs,
+        mestre,
+        &[("customName", "ta.md"), ("doc", "1"), ("theme", "acad")],
+        Some(("file", "ta.md", b"# T\n")),
+    );
+    assert_eq!(up.status, 200, "tema upload: {}", up.texto());
+    let leitura = pedido(php, "PATCH", "/api/items/ta", &[AUTH, json_ct], b"{}");
+    assert!(
+        leitura.texto().contains("acad"),
+        "tema acad gravado: {}",
+        leitura.texto()
+    );
+
+    // ---------- assets de doc ----------
+    {
+        let b = "----fuxicoparidade77b";
+        let mut corpo = Vec::new();
+        corpo.extend_from_slice(format!("--{b}\r\nContent-Disposition: form-data; name=\"customName\"\r\n\r\ncomasset.md\r\n").as_bytes());
+        corpo.extend_from_slice(
+            format!("--{b}\r\nContent-Disposition: form-data; name=\"doc\"\r\n\r\n1\r\n")
+                .as_bytes(),
+        );
+        corpo.extend_from_slice(format!("--{b}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"comasset.md\"\r\nContent-Type: application/octet-stream\r\n\r\n# Com asset\n").as_bytes());
+        corpo.extend_from_slice(format!("\r\n--{b}\r\nContent-Disposition: form-data; name=\"assets[]\"; filename=\"img.png\"\r\nContent-Type: application/octet-stream\r\n\r\n").as_bytes());
+        corpo.extend_from_slice(b"\x89PNG\r\n\x1a\nfake");
+        corpo.extend_from_slice(format!("\r\n--{b}\r\nContent-Disposition: form-data; name=\"assets[]\"; filename=\"\"\r\nContent-Type: application/octet-stream\r\n\r\nvazio").as_bytes());
+        corpo.extend_from_slice(format!("\r\n--{b}--\r\n").as_bytes());
+        let up = pedido(
+            rs,
+            "POST",
+            "/",
+            &[
+                AUTH,
+                (
+                    "Content-Type",
+                    &format!("multipart/form-data; boundary={b}"),
+                ),
+            ],
+            &corpo,
+        );
+        assert_eq!(up.status, 200, "upload com asset: {}", up.texto());
+        let p = pedido(php, "GET", "/comasset/x/img.png", &[CURL], b"");
+        let r = pedido(rs, "GET", "/comasset/x/img.png", &[CURL], b"");
+        iguais_up(&p, &r, "asset servido");
+        assert_eq!(p.status, 200);
+        assert_eq!(p.header("cache-control"), "public, max-age=86400");
+    }
+
+    // ---------- encurtar: inválidos e não portados ----------
+    let form: &[(&str, &str)] = &[AUTH, ("Content-Type", "application/x-www-form-urlencoded")];
+    for (corpo, rotulo) in [
+        ("shorten=semesquema.com", "url sem esquema"),
+        ("shorten=http://", "url sem host"),
+        ("shorten=ftp://ho st/x", "url com espaço"),
+    ] {
+        let p = pedido(php, "POST", "/", form, corpo.as_bytes());
+        let r = pedido(rs, "POST", "/", form, corpo.as_bytes());
+        iguais_up(&p, &r, rotulo);
+        assert_eq!(p.status, 400, "{rotulo}");
+    }
+    let r = pedido(rs, "POST", "/", form, b"url=https://exemplo.com&remote=1");
+    assert_eq!(r.status, 501, "remoto rs: {}", r.texto());
+    let r = pedido(
+        rs,
+        "POST",
+        "/",
+        form,
+        b"shorten=https://exemplo.com&resenha=1",
+    );
+    assert_eq!(r.status, 501, "resenha rs: {}", r.texto());
+
+    // ---------- nome customizado ----------
+    let up = sobe_com(
+        rs,
+        mestre,
+        &[("customName", "COM ESPACO.md"), ("doc", "1")],
+        Some(("file", "x.md", b"# X\n")),
+    );
+    assert_eq!(up.status, 200, "nome com espaço: {}", up.texto());
+    assert!(
+        up.texto().contains("/com-espaco"),
+        "slug limpo: {}",
+        up.texto()
+    );
+    let up = sobe_com(
+        rs,
+        mestre,
+        &[("customName", "semext")],
+        Some(("file", "arquivo.txt", b"sem ext\n")),
+    );
+    assert_eq!(up.status, 200, "sem extensão: {}", up.texto());
+    assert!(
+        up.texto().trim_end().ends_with("/semext.txt"),
+        "ext vem do arquivo: {}",
+        up.texto()
+    );
+    let up = sobe_com(
+        rs,
+        mestre,
+        &[("customName", "escolhido.md")],
+        Some(("file", "arquivo.txt", b"com ext\n")),
+    );
+    assert_eq!(up.status, 200, "ext do nome: {}", up.texto());
+    assert!(
+        up.texto().trim_end().ends_with("/escolhido.md"),
+        "ext do customName: {}",
+        up.texto()
+    );
+
+    // ---------- raiz com métodos estranhos ----------
+    let p = pedido(php, "DELETE", "/", &[], b"");
+    let r = pedido(rs, "DELETE", "/", &[], b"");
+    iguais_up(&p, &r, "DELETE na raiz");
+    let p = pedido(php, "PUT", "/", &[], b"");
+    let r = pedido(rs, "PUT", "/", &[], b"");
+    iguais_up(&p, &r, "PUT na raiz");
+    let p = pedido(php, "HEAD", "/", &[CURL], b"");
+    let r = pedido(rs, "HEAD", "/", &[CURL], b"");
+    assert_eq!(r.status, p.status, "HEAD na raiz");
+
+    // ---------- git: 501 honesto ----------
+    let r = pedido(
+        rs,
+        "GET",
+        "/algum/info/refs?service=git-upload-pack",
+        &[CURL],
+        b"",
+    );
+    assert_eq!(r.status, 501, "info/refs rs");
+
+    // ---------- DELETE e gestão rustypaste ----------
+    let up = sobe_com(
+        rs,
+        mestre,
+        &[("customName", "gerido.txt")],
+        Some(("file", "gerido.txt", b"gerido\n")),
+    );
+    assert_eq!(up.status, 200);
+    let xt = up.header("x-token");
+    assert!(!xt.is_empty(), "x-token do upload");
+    let p = pedido(
+        php,
+        "DELETE",
+        "/gerido",
+        &[("Authorization", "token-errado")],
+        b"",
+    );
+    let r = pedido(
+        rs,
+        "DELETE",
+        "/gerido",
+        &[("Authorization", "token-errado")],
+        b"",
+    );
+    iguais_up(&p, &r, "DELETE token errado 401");
+    let p = pedido(php, "DELETE", "/gerido", maria, b"");
+    let r = pedido(rs, "DELETE", "/gerido", maria, b"");
+    iguais_up(&p, &r, "DELETE por usuária estranha 401");
+    let r = pedido(
+        rs,
+        "DELETE",
+        "/gerido",
+        &[("Authorization", xt.as_str())],
+        b"",
+    );
+    assert_eq!(r.status, 200, "DELETE pelo x-token: {}", r.texto());
+    assert_eq!(r.texto(), "File deleted.\n");
+    // Gestão POST /<slug> com o token do item.
+    let up = sobe_com(
+        php,
+        mestre,
+        &[("customName", "gerido2.txt")],
+        Some(("file", "gerido2.txt", b"g2\n")),
+    );
+    assert_eq!(up.status, 200);
+    let xt2 = up.header("x-token");
+    let form2 =
+        |token: &str, extra: &str| -> Vec<u8> { format!("token={token}{extra}").into_bytes() };
+    let p = pedido(php, "POST", "/gerido2", form, &form2("errado", "&delete=1"));
+    let r = pedido(rs, "POST", "/gerido2", form, &form2("errado", "&delete=1"));
+    iguais_up(&p, &r, "gestão token errado");
+    let r = pedido(rs, "POST", "/gerido2", form, &form2(&xt2, ""));
+    assert_eq!(r.status, 400, "gestão sem ação: {}", r.texto());
+    let r = pedido(
+        rs,
+        "POST",
+        "/gerido2",
+        form,
+        &form2(&xt2, "&expires=1893456000"),
+    );
+    assert_eq!(r.status, 200, "gestão expires: {}", r.texto());
+    assert_eq!(r.texto(), "Expiration updated.\n");
+    let leitura = pedido(php, "PATCH", "/api/items/gerido2", &[AUTH, json_ct], b"{}");
+    assert!(
+        leitura.texto().contains("\"expires_at\":1893456000"),
+        "expires gravado: {}",
+        leitura.texto()
+    );
+    let r = pedido(rs, "POST", "/gerido2", form, &form2(&xt2, "&delete=1"));
+    assert_eq!(r.status, 200, "gestão delete: {}", r.texto());
+    let d = pedido(php, "GET", "/gerido2.txt", &[CURL], b"");
+    assert_eq!(d.status, 404, "gestão apagou");
+
+    // ---------- queima de link ----------
+    for (porta, rotulo) in [(php, "link php"), (rs, "link rs")] {
+        let enc = pedido(
+            porta,
+            "POST",
+            "/",
+            form,
+            b"shorten=https://exemplo.com/alvo&oneshot=1",
+        );
+        assert_eq!(enc.status, 200, "{rotulo} encurta: {}", enc.texto());
+        let slug = enc
+            .texto()
+            .trim()
+            .rsplit('/')
+            .next()
+            .expect("slug")
+            .to_string();
+        let d1 = pedido(porta, "GET", &format!("/{slug}"), &[CURL], b"");
+        assert_eq!(d1.status, 302, "{rotulo} redireciona");
+        assert_eq!(d1.header("location"), "https://exemplo.com/alvo");
+        let d2 = pedido(porta, "GET", &format!("/{slug}"), &[CURL], b"");
+        assert_eq!(d2.status, 404, "{rotulo} link queimou");
+    }
+    // Link com max_downloads=2 via PATCH: duas visitas, na terceira some.
+    for (porta, rotulo) in [(php, "link2 php"), (rs, "link2 rs")] {
+        let enc = pedido(
+            porta,
+            "POST",
+            "/",
+            form,
+            b"shorten=https://exemplo.com/outro",
+        );
+        assert_eq!(enc.status, 200, "{rotulo}: {}", enc.texto());
+        let slug = enc
+            .texto()
+            .trim()
+            .rsplit('/')
+            .next()
+            .expect("slug")
+            .to_string();
+        let patch = pedido(
+            porta,
+            "PATCH",
+            &format!("/api/items/{slug}"),
+            &[AUTH, json_ct],
+            br#"{"max_downloads":2}"#,
+        );
+        assert_eq!(patch.status, 200, "{rotulo} patch");
+        for i in 1..=2 {
+            let d = pedido(porta, "GET", &format!("/{slug}"), &[CURL], b"");
+            assert_eq!(d.status, 302, "{rotulo} visita {i}");
+        }
+        let d = pedido(porta, "GET", &format!("/{slug}"), &[CURL], b"");
+        assert_eq!(d.status, 404, "{rotulo} queimou na terceira");
+    }
+
+    // ---------- queima de arquivo nativo por max_downloads ----------
+    for (porta, rotulo) in [(php, "arq php"), (rs, "arq rs")] {
+        let nome = if porta == php {
+            "queima-php.txt"
+        } else {
+            "queima-rs.txt"
+        };
+        let up = sobe_com(
+            porta,
+            mestre,
+            &[("customName", nome)],
+            Some(("file", nome, b"queima\n")),
+        );
+        assert_eq!(up.status, 200, "{rotulo} upload");
+        let base = nome.trim_end_matches(".txt");
+        let patch = pedido(
+            porta,
+            "PATCH",
+            &format!("/api/items/{base}"),
+            &[AUTH, json_ct],
+            br#"{"max_downloads":2}"#,
+        );
+        assert_eq!(patch.status, 200, "{rotulo} patch");
+        for i in 1..=2 {
+            let d = pedido(porta, "GET", &format!("/{nome}"), &[CURL], b"");
+            assert_eq!(d.status, 200, "{rotulo} download {i}");
+        }
+        let d = pedido(porta, "GET", &format!("/{nome}"), &[CURL], b"");
+        assert_eq!(d.status, 404, "{rotulo} queimou");
+    }
+
+    // ---------- /list ----------
+    let p = pedido(php, "GET", "/list", mestre, b"");
+    let r = pedido(rs, "GET", "/list", mestre, b"");
+    iguais_up(&p, &r, "list mestre");
+    let p = pedido(php, "GET", "/list", maria, b"");
+    let r = pedido(rs, "GET", "/list", maria, b"");
+    iguais_up(&p, &r, "list maria");
+    assert!(
+        !p.texto().contains("dono.txt"),
+        "list da maria sem itens do mestre"
+    );
+    let p = pedido(php, "POST", "/list", mestre, b"");
+    let r = pedido(rs, "POST", "/list", mestre, b"");
+    iguais_up(&p, &r, "POST /list cai no 404 de item");
+
+    // ---------- pré-download de áudio e vídeo ----------
+    for (nome, bytes) in [
+        (
+            "som.wav",
+            b"RIFF\x24\x00\x00\x00WAVEfmt \x10\x00\x00\x00\x01\x00\x01\x00".as_slice(),
+        ),
+        (
+            "filme.webm",
+            b"\x1a\x45\xdf\xa3\x93\x42\x82\x88webm".as_slice(),
+        ),
+    ] {
+        let up = sobe_com(
+            php,
+            mestre,
+            &[("customName", nome)],
+            Some(("file", nome, bytes)),
+        );
+        assert_eq!(up.status, 200, "upload {nome}: {}", up.texto());
+        let nav: &[(&str, &str)] = &[("User-Agent", "Mozilla/5.0"), ("Accept", "text/html")];
+        let p = pedido(php, "GET", &format!("/{nome}"), nav, b"");
+        let r = pedido(rs, "GET", &format!("/{nome}"), nav, b"");
+        iguais_up(&p, &r, "pré-download mídia");
+        assert_eq!(p.status, 200);
+    }
+
+    // ---------- disposição do stream nativo ----------
+    let up = sobe_com(
+        php,
+        mestre,
+        &[("customName", "disp.txt")],
+        Some(("file", "disp.txt", b"disp\n")),
+    );
+    assert_eq!(up.status, 200);
+    let p = pedido(php, "GET", "/disp/r", &[CURL], b"");
+    let r = pedido(rs, "GET", "/disp/r", &[CURL], b"");
+    iguais_up(&p, &r, "stream /r");
+    assert_eq!(
+        p.header("content-disposition"),
+        r.header("content-disposition"),
+        "disposição /r"
+    );
+    let p = pedido(php, "GET", "/disp/pasta/nome.bin", &[CURL], b"");
+    let r = pedido(rs, "GET", "/disp/pasta/nome.bin", &[CURL], b"");
+    iguais_up(&p, &r, "stream 3 segmentos");
+    assert!(
+        p.header("content-disposition").contains("nome.bin"),
+        "nome pela URL: {}",
+        p.header("content-disposition")
+    );
+}
+
+/// CRC32 (IEEE) mínimo para montar o ZIP de enchimento dos casos de
+/// teto da página de planilha.
+fn crc32(dados: &[u8]) -> u32 {
+    let mut tabela = [0u32; 256];
+    for (i, v) in tabela.iter_mut().enumerate() {
+        let mut c = i as u32;
+        for _ in 0..8 {
+            c = if c & 1 != 0 {
+                0xEDB8_8320 ^ (c >> 1)
+            } else {
+                c >> 1
+            };
+        }
+        *v = c;
+    }
+    let mut crc = 0xFFFF_FFFFu32;
+    for &b in dados {
+        crc = tabela[((crc ^ b as u32) & 0xFF) as usize] ^ (crc >> 8);
+    }
+    crc ^ 0xFFFF_FFFF
+}
+
+/// Acrescenta ao ZIP `base` uma entrada STORE `padding.bin` com zeros
+/// até o arquivo inteiro ter exatamente `alvo` bytes (o diretório
+/// central é reescrito com o deslocamento novo).
+fn xlsx_com_padding(base: &[u8], alvo: usize) -> Vec<u8> {
+    assert!(base.len() >= 22 && alvo > base.len() + 200, "base/alvo");
+    // EOCD: última assinatura PK\x05\x06 (sem comentário nas planilhas
+    // da joaju).
+    let eocd = base
+        .windows(4)
+        .rposition(|w| w == b"PK\x05\x06")
+        .expect("EOCD");
+    let le16 = |b: &[u8], o: usize| u16::from_le_bytes([b[o], b[o + 1]]) as usize;
+    let le32 =
+        |b: &[u8], o: usize| u32::from_le_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]]) as usize;
+    let total = le16(base, eocd + 10);
+    let cd_ini = le32(base, eocd + 16);
+    let zeros = alvo - base.len() - 98;
+    let nome = b"padding.bin";
+    let crc = crc32(&vec![0u8; zeros]);
+    let mut out = Vec::with_capacity(alvo);
+    out.extend_from_slice(&base[..cd_ini]);
+    let local_ini = out.len() as u32;
+    out.extend_from_slice(b"PK\x03\x04");
+    out.extend_from_slice(&20u16.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes()); // STORE
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&crc.to_le_bytes());
+    out.extend_from_slice(&(zeros as u32).to_le_bytes());
+    out.extend_from_slice(&(zeros as u32).to_le_bytes());
+    out.extend_from_slice(&(nome.len() as u16).to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(nome);
+    out.extend(std::iter::repeat_n(0u8, zeros));
+    let cd_novo = out.len();
+    out.extend_from_slice(&base[cd_ini..eocd]);
+    out.extend_from_slice(b"PK\x01\x02");
+    out.extend_from_slice(&20u16.to_le_bytes());
+    out.extend_from_slice(&20u16.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes()); // STORE
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&crc.to_le_bytes());
+    out.extend_from_slice(&(zeros as u32).to_le_bytes());
+    out.extend_from_slice(&(zeros as u32).to_le_bytes());
+    out.extend_from_slice(&(nome.len() as u16).to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes()); // extra
+    out.extend_from_slice(&0u16.to_le_bytes()); // comentário
+    out.extend_from_slice(&0u16.to_le_bytes()); // disco
+    out.extend_from_slice(&0u16.to_le_bytes()); // attrs internos
+    out.extend_from_slice(&0u32.to_le_bytes()); // attrs externos
+    out.extend_from_slice(&local_ini.to_le_bytes());
+    out.extend_from_slice(nome);
+    let cd_fim = out.len();
+    out.extend_from_slice(b"PK\x05\x06");
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&((total + 1) as u16).to_le_bytes());
+    out.extend_from_slice(&((total + 1) as u16).to_le_bytes());
+    out.extend_from_slice(&((cd_fim - cd_novo) as u32).to_le_bytes());
+    out.extend_from_slice(&(cd_novo as u32).to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    assert_eq!(out.len(), alvo, "xlsx com padding no tamanho exato");
+    out
+}
+
+/// Casos dirigidos da rodada final da ph7 do #79 (lib.rs): cada bloco
+/// mira um mutante que sobreviveu às matrizes — slug com `_`, secret
+/// pela query, doc sobre PNG, ramos do `eh_remoto`, disposição inline
+/// de vídeo/áudio, `/raw` por caminho, `?r`, UA de terminal, PUT 405,
+/// tetos da página de planilha nativa e guardas do fallback.
+#[test]
+fn paridade_uploads_casos_ph7_mutacao() {
+    if Command::new("php")
+        .arg("-v")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map(|s| !s.success())
+        .unwrap_or(true)
+    {
+        eprintln!("php ausente no PATH: teste de paridade ignorado");
+        return;
+    }
+    let (php, rs, _g1, _g2, _dados) = sobe_par_matriz("c");
+    let nav: &[(&str, &str)] = &[
+        ("User-Agent", "Mozilla/5.0 (X11; Linux x86_64)"),
+        ("Accept", "text/html,application/xhtml+xml"),
+    ];
+    let slug_da_url = |resp: &Resp| -> String {
+        let url = resp.texto().trim().to_string();
+        let base = url.rsplit('/').next().unwrap_or("").to_string();
+        base.split('.').next().unwrap_or("").to_string()
+    };
+
+    // Slug customizado com `_`: a limpeza preserva o sublinhado.
+    for (porta, nome) in [(php, "meu_arquivo_p"), (rs, "meu_arquivo_r")] {
+        let r = sobe_upload(
+            porta,
+            &[("customName", nome)],
+            Some(("file", "x.txt", b"com sublinhado")),
+            &[],
+        );
+        assert_eq!(r.status, 200, "customName {nome}: {}", r.texto());
+        assert!(
+            r.texto().contains(&format!("/{nome}.")),
+            "slug preserva _: {}",
+            r.texto()
+        );
+    }
+
+    // `secret` só pela query: o slug sai no comprimento secreto (16).
+    for porta in [php, rs] {
+        let (ct, corpo) = multipart(&[], Some(("file", "segredo.txt", b"segredo")));
+        let r = pedido(
+            porta,
+            "POST",
+            "/?secret",
+            &[AUTH, ("Content-Type", ct.as_str())],
+            &corpo,
+        );
+        assert_eq!(r.status, 200, "secret query: {}", r.texto());
+        assert_eq!(
+            slug_da_url(&r).len(),
+            16,
+            "slug secreto tem 16: {}",
+            r.texto()
+        );
+    }
+
+    // Marca de doc sobre PNG: sem markdown, segue arquivo (URL .png).
+    let png: &[u8] = b"\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR";
+    for porta in [php, rs] {
+        let r = sobe_upload(porta, &[("doc", "1")], Some(("file", "foto.png", png)), &[]);
+        assert_eq!(r.status, 200, "png doc: {}", r.texto());
+        assert!(
+            r.texto().trim().ends_with(".png"),
+            "png com doc segue arquivo: {}",
+            r.texto()
+        );
+    }
+
+    // eh_remoto: shorten+fetch (sem url) encurta; url+shorten+fetch
+    // também — o ramo remoto pede url SEM shorten.
+    for porta in [php, rs] {
+        let r = sobe_upload(
+            porta,
+            &[("shorten", "https://exemplo.com/pagina"), ("fetch", "1")],
+            None,
+            &[],
+        );
+        assert_eq!(r.status, 200, "shorten+fetch: {}", r.texto());
+        let r = sobe_upload(
+            porta,
+            &[
+                ("url", "https://exemplo.com/pagina"),
+                ("shorten", "https://exemplo.com/pagina"),
+                ("fetch", "1"),
+            ],
+            None,
+            &[],
+        );
+        assert_eq!(r.status, 200, "url+shorten+fetch: {}", r.texto());
+    }
+
+    // (O botão zine por extensão `.markdown` é caso da API: upload
+    // direto rejeita a extensão nos dois lados; o item nasce por
+    // share do Mocambo — ver parity_api_test.)
+
+    // Disposição inline de vídeo e de áudio no download.
+    let mp4: &[u8] = b"\x00\x00\x00\x18ftypisom\x00\x00\x00\x00isomiso2";
+    let mp3: &[u8] = b"\xff\xfb\x90\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00";
+    for (nome, bytes) in [("video.mp4", mp4), ("audio.mp3", mp3)] {
+        for porta in [php, rs] {
+            let r = sobe_upload(porta, &[], Some(("file", nome, bytes)), &[]);
+            assert_eq!(r.status, 200, "upload {nome}: {}", r.texto());
+            let slug = slug_da_url(&r);
+            let d = pedido(porta, "GET", &format!("/{slug}"), &[CURL], b"");
+            assert_eq!(d.status, 200, "download {nome}");
+            assert!(
+                d.header("content-disposition").contains("inline"),
+                "{nome} é inline: {}",
+                d.header("content-disposition")
+            );
+        }
+    }
+
+    // `/raw` e `/r` por caminho, `?r` com Accept de navegador e UA de
+    // terminal com Accept HTML: todos servem o conteúdo, sem página.
+    let r = sobe_upload(
+        rs,
+        &[],
+        Some(("file", "cru.txt", b"conteudo-cru-4418")),
+        &[],
+    );
+    assert_eq!(r.status, 200);
+    let slug = slug_da_url(&r);
+    for caminho in [
+        format!("/{slug}/raw"),
+        format!("/{slug}/r"),
+        format!("/{slug}?r"),
+    ] {
+        let d = pedido(rs, "GET", &caminho, nav, b"");
+        assert_eq!(d.status, 200, "{caminho}");
+        assert_eq!(d.body, b"conteudo-cru-4418", "{caminho}: corpo cru");
+    }
+    let d = pedido(
+        rs,
+        "GET",
+        &format!("/{slug}"),
+        &[CURL, ("Accept", "text/html")],
+        b"",
+    );
+    assert_eq!(d.body, b"conteudo-cru-4418", "UA terminal serve o arquivo");
+
+    // PUT num item: 405 nos dois.
+    for porta in [php, rs] {
+        let r = pedido(porta, "PUT", &format!("/{slug}"), &[AUTH], b"");
+        assert_eq!(r.status, 405, "PUT 405: {}", r.texto());
+    }
+
+    // Só no RS (o PHP roteia por outro caminho): git-receive-pack cai
+    // no não-portado; zip de arquivo também; og.png de doc também;
+    // zip de doc cai pro GET do doc; POST em caminho de barras
+    // repetidas sobe o arquivo pela raiz.
+    let g = pedido(
+        rs,
+        "GET",
+        &format!("/{slug}/git-receive-pack"),
+        &[CURL],
+        b"",
+    );
+    assert_eq!(g.status, 501, "git-receive-pack: {}", g.texto());
+    let z = pedido(rs, "GET", &format!("/{slug}/zip"), &[CURL], b"");
+    assert_eq!(z.status, 501, "zip de arquivo: {}", z.texto());
+    let rd = sobe_upload(
+        rs,
+        &[("doc", "1")],
+        Some(("file", "doczip.md", b"# Doc\n\nzip de doc")),
+        &[],
+    );
+    assert_eq!(rd.status, 200);
+    let doc_slug = slug_da_url(&rd);
+    let og = pedido(rs, "GET", &format!("/{doc_slug}/og.png"), nav, b"");
+    assert_eq!(og.status, 501, "og.png de doc: {}", og.texto());
+    let zd = pedido(rs, "GET", &format!("/{doc_slug}/zip"), nav, b"");
+    assert_eq!(zd.status, 200, "zip de doc cai pro GET: {}", zd.texto());
+    let (ct, corpo) = multipart(&[], Some(("file", "barras.txt", b"barras")));
+    let rb = pedido(
+        rs,
+        "POST",
+        "///",
+        &[AUTH, ("Content-Type", ct.as_str())],
+        &corpo,
+    );
+    assert_eq!(rb.status, 200, "POST ///: {}", rb.texto());
+
+    // Tetos da página de planilha nativa (só RS: o PHP do par tem
+    // teto de upload próprio menor): exatamente o teto renderiza;
+    // teto+1 degrada pro pré-download.
+    let mut plan = joaju_planilhas::Planilha::nova("tetos").unwrap();
+    plan.definir_celula(0, 1, 1, "CELULA-MARCA-TETO").unwrap();
+    let base = plan.salvar_xlsx_bytes().unwrap();
+    const TETO: usize = 25 * 1024 * 1024;
+    let exata = xlsx_com_padding(&base, TETO);
+    let r = sobe_upload(rs, &[], Some(("file", "exata.xlsx", &exata)), &[]);
+    assert_eq!(r.status, 200, "upload exata: {}", r.texto());
+    let slug_exata = slug_da_url(&r);
+    let pagina = pedido(rs, "GET", &format!("/{slug_exata}"), nav, b"");
+    assert_eq!(pagina.status, 200);
+    assert!(
+        pagina.texto().contains("CELULA-MARCA-TETO"),
+        "planilha no teto exato renderiza a página"
+    );
+    let acima = xlsx_com_padding(&base, TETO + 1);
+    let r = sobe_upload(rs, &[], Some(("file", "acima.xlsx", &acima)), &[]);
+    assert_eq!(r.status, 200, "upload acima: {}", r.texto());
+    let slug_acima = slug_da_url(&r);
+    let pagina = pedido(rs, "GET", &format!("/{slug_acima}"), nav, b"");
+    assert_eq!(pagina.status, 200);
+    assert!(
+        !pagina.texto().contains("CELULA-MARCA-TETO"),
+        "planilha acima do teto degrada pro pré-download"
+    );
+
+    let _ = std::fs::remove_dir_all(&_dados);
+}

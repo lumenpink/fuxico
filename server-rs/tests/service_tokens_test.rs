@@ -706,3 +706,31 @@ fn cli_de_emergencia_cria_usa_e_revoga_na_mesma_loja() {
         depois.texto()
     );
 }
+
+/// Caso dirigido da ph7 do #79 (lib.rs): a guarda de escopo da
+/// listagem (`/list`) — token de serviço COM `files.read` lista
+/// (200); sem o escopo, 403. A negação da guarda é o que separa os
+/// dois lados.
+#[test]
+fn lista_com_escopo_de_leitura() {
+    let srv = sobe_rs("listagem", &[]);
+    let (_id, leitor) = cria_token(srv.porta, "leitor", &["files.read"]);
+    let r = pedido(
+        srv.porta,
+        "GET",
+        "/list",
+        &[("Authorization", &format!("Bearer {leitor}"))],
+        b"",
+    );
+    assert_eq!(r.status, 200, "list com files.read: {}", r.texto());
+
+    let (_id2, escritor) = cria_token(srv.porta, "escritor", &["files.write"]);
+    let r = pedido(
+        srv.porta,
+        "GET",
+        "/list",
+        &[("Authorization", &format!("Bearer {escritor}"))],
+        b"",
+    );
+    assert_eq!(r.status, 403, "list sem files.read: {}", r.texto());
+}

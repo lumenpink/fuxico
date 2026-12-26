@@ -69,7 +69,12 @@ fn pedido(porta: u16, metodo: &str, caminho: &str, headers: &[(&str, &str)], cor
     let fim_cab = raw
         .windows(4)
         .position(|w| w == b"\r\n\r\n")
-        .expect("resposta tem cabeçalhos");
+        .unwrap_or_else(|| {
+            panic!(
+                "resposta tem cabeçalhos: {metodo} {caminho} -> {} bytes",
+                raw.len()
+            )
+        });
     let cab = String::from_utf8_lossy(&raw[..fim_cab]).into_owned();
     let mut status = 0u16;
     let mut map = HashMap::new();
@@ -154,6 +159,17 @@ const TOK_BOM: &str = "moca_tok_bom123";
 const TOK_FAIXA: &str = "moca_tok_faixa1";
 const TOK_SOME: &str = "moca_tok_some404";
 const TOK_REDIR: &str = "moca_tok_redir1";
+const TOK_416BOM: &str = "moca_tok_416bom";
+const TOK_416RUIM: &str = "moca_tok_416ruim";
+const TOK_206SEMCL: &str = "moca_tok_206semcl";
+const TOK_206CRRUIM: &str = "moca_tok_206crruim";
+const TOK_206SEMCR: &str = "moca_tok_206semcr";
+const TOK_500: &str = "moca_tok_erro500";
+const TOK_XLSX: &str = "moca_tok_xlsxok";
+const TOK_XLSX410: &str = "moca_tok_xlsx410";
+const TOK_XLSXMAX: &str = "moca_tok_xlsxmax";
+const TOK_SEMCL: &str = "moca_tok_semcl1";
+const TOK_ZERO: &str = "moca_tok_zero00";
 
 fn auth_mestre() -> (String, String) {
     ("Authorization".to_string(), format!("Bearer {FICHA}"))
@@ -242,6 +258,37 @@ fn php_disponivel() -> bool {
         .unwrap_or(false)
 }
 
+/// `iguais` + os cabeçalhos que o stream reverso assina. O
+/// Content-Length de enquadramento não entra: o PHP não o envia
+/// (delimita pelo fechamento) e o axum o acrescenta sozinho —
+/// diferença de transporte fora do contrato das fatias; o
+/// Content-Length que a aplicação fixa (200/206 do stream) é
+/// conferido por `iguais_hcl`.
+fn iguais_h(php: &Resp, rs: &Resp, rotulo: &str) {
+    iguais(php, rs, rotulo);
+    for h in ["content-range", "content-disposition", "accept-ranges"] {
+        assert_eq!(
+            rs.header(h),
+            php.header(h),
+            "{rotulo}: header {h} (php {:?} x rs {:?})",
+            php.header(h),
+            rs.header(h)
+        );
+    }
+}
+
+/// `iguais_h` + o Content-Length que a aplicação fixa.
+fn iguais_hcl(php: &Resp, rs: &Resp, rotulo: &str) {
+    iguais_h(php, rs, rotulo);
+    assert_eq!(
+        rs.header("content-length"),
+        php.header("content-length"),
+        "{rotulo}: header content-length (php {:?} x rs {:?})",
+        php.header("content-length"),
+        rs.header("content-length")
+    );
+}
+
 /// Compara status e corpo da mesma chamada nos dois servidores.
 fn iguais(php: &Resp, rs: &Resp, rotulo: &str) {
     assert_eq!(
@@ -292,6 +339,99 @@ fn sobe_upload(porta: u16, token: &str, campos: &[(&str, &str)], arquivo: (&str,
     )
 }
 
+/// A planilha que o stub serve nos shares de página (#79, ph7):
+/// célula-marca reconhecível no fragmento renderizado.
+fn xlsx_do_stub() -> Vec<u8> {
+    let mut p = joaju_planilhas::Planilha::nova("stub").unwrap();
+    p.definir_celula(0, 1, 1, "CELULA-MARCA-STUB").unwrap();
+    p.salvar_xlsx_bytes().unwrap()
+}
+
+fn crc32_stub(dados: &[u8]) -> u32 {
+    let mut tabela = [0u32; 256];
+    for (i, v) in tabela.iter_mut().enumerate() {
+        let mut c = i as u32;
+        for _ in 0..8 {
+            c = if c & 1 != 0 {
+                0xEDB8_8320 ^ (c >> 1)
+            } else {
+                c >> 1
+            };
+        }
+        *v = c;
+    }
+    let mut crc = 0xFFFF_FFFFu32;
+    for &b in dados {
+        crc = tabela[((crc ^ b as u32) & 0xFF) as usize] ^ (crc >> 8);
+    }
+    crc ^ 0xFFFF_FFFF
+}
+
+/// A planilha do stub com entrada STORE de zeros até exatamente
+/// `alvo` bytes (teto de renderização da página compartilhada).
+fn xlsx_stub_no_tamanho(alvo: usize) -> Vec<u8> {
+    let base = xlsx_do_stub();
+    let eocd = base
+        .windows(4)
+        .rposition(|w| w == b"PK\x05\x06")
+        .expect("EOCD");
+    let le16 = |b: &[u8], o: usize| u16::from_le_bytes([b[o], b[o + 1]]) as usize;
+    let le32 =
+        |b: &[u8], o: usize| u32::from_le_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]]) as usize;
+    let total = le16(&base, eocd + 10);
+    let cd_ini = le32(&base, eocd + 16);
+    let zeros = alvo - base.len() - 98;
+    let nome = b"padding.bin";
+    let crc = crc32_stub(&vec![0u8; zeros]);
+    let mut out = Vec::with_capacity(alvo);
+    out.extend_from_slice(&base[..cd_ini]);
+    let local_ini = out.len() as u32;
+    out.extend_from_slice(b"PK\x03\x04");
+    out.extend_from_slice(&20u16.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&crc.to_le_bytes());
+    out.extend_from_slice(&(zeros as u32).to_le_bytes());
+    out.extend_from_slice(&(zeros as u32).to_le_bytes());
+    out.extend_from_slice(&(nome.len() as u16).to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(nome);
+    out.extend(std::iter::repeat_n(0u8, zeros));
+    let cd_novo = out.len();
+    out.extend_from_slice(&base[cd_ini..eocd]);
+    out.extend_from_slice(b"PK\x01\x02");
+    out.extend_from_slice(&20u16.to_le_bytes());
+    out.extend_from_slice(&20u16.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&crc.to_le_bytes());
+    out.extend_from_slice(&(zeros as u32).to_le_bytes());
+    out.extend_from_slice(&(zeros as u32).to_le_bytes());
+    out.extend_from_slice(&(nome.len() as u16).to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&0u32.to_le_bytes());
+    out.extend_from_slice(&local_ini.to_le_bytes());
+    out.extend_from_slice(nome);
+    let cd_fim = out.len();
+    out.extend_from_slice(b"PK\x05\x06");
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&((total + 1) as u16).to_le_bytes());
+    out.extend_from_slice(&((total + 1) as u16).to_le_bytes());
+    out.extend_from_slice(&((cd_fim - cd_novo) as u32).to_le_bytes());
+    out.extend_from_slice(&(cd_novo as u32).to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    assert_eq!(out.len(), alvo, "xlsx do stub no tamanho exato");
+    out
+}
+
 /// Stub do Mocambo: serve o stream interno conforme o token do caminho.
 /// - `moca_tok_bom123`: 200 com o corpo inteiro, ignorando Range (como o
 ///   Mocambo atual faz — quem fatia é a borda).
@@ -332,41 +472,83 @@ fn sobe_stub_mocambo() -> u16 {
                     }
                 })
                 .unwrap_or_default();
-            let (status, extra, corpo): (u16, Vec<String>, Vec<u8>) = if caminho.contains(TOK_BOM) {
-                (200, vec![], b"conteudo-do-mocambo".to_vec())
-            } else if caminho.contains(TOK_FAIXA) {
-                let total = b"0123456789".to_vec();
-                if let Some(spec) = range.strip_prefix("bytes=") {
-                    let (a, b) = spec.split_once('-').unwrap_or(("", ""));
-                    let ini: usize = a.parse().unwrap_or(0);
-                    let fim: usize = if b.is_empty() {
-                        total.len() - 1
-                    } else {
-                        b.parse().unwrap_or(total.len() - 1)
-                    };
+            // O quarto elemento omite o Content-Length da resposta
+            // (corpo delimitado pelo fechamento da conexão).
+            let (status, extra, corpo, sem_cl): (u16, Vec<String>, Vec<u8>, bool) =
+                if caminho.contains(TOK_XLSXMAX) {
+                    (200, vec![], xlsx_stub_no_tamanho(25 * 1024 * 1024), false)
+                } else if caminho.contains(TOK_XLSX410) {
+                    (410, vec![], b"revogado".to_vec(), false)
+                } else if caminho.contains(TOK_XLSX) {
+                    (200, vec![], xlsx_do_stub(), false)
+                } else if caminho.contains(TOK_BOM) {
+                    (200, vec![], b"conteudo-do-mocambo".to_vec(), false)
+                } else if caminho.contains(TOK_416BOM) {
+                    (
+                        416,
+                        vec!["Content-Range: bytes */999".to_string()],
+                        Vec::new(),
+                        false,
+                    )
+                } else if caminho.contains(TOK_416RUIM) {
+                    (
+                        416,
+                        vec!["Content-Range: bananas".to_string()],
+                        Vec::new(),
+                        false,
+                    )
+                } else if caminho.contains(TOK_500) {
+                    (500, vec![], b"erro".to_vec(), false)
+                } else if caminho.contains(TOK_206CRRUIM) {
                     (
                         206,
-                        vec![format!("Content-Range: bytes {ini}-{fim}/{}", total.len())],
-                        total[ini..=fim].to_vec(),
+                        vec!["Content-Range: xyz".to_string()],
+                        b"0123".to_vec(),
+                        false,
+                    )
+                } else if caminho.contains(TOK_206SEMCR) {
+                    (206, vec![], b"0123".to_vec(), false)
+                } else if caminho.contains(TOK_ZERO) {
+                    (200, vec![], Vec::new(), false)
+                } else if caminho.contains(TOK_SEMCL) {
+                    (200, vec![], b"conteudo-do-mocambo".to_vec(), true)
+                } else if caminho.contains(TOK_FAIXA) || caminho.contains(TOK_206SEMCL) {
+                    let total = b"0123456789".to_vec();
+                    let sem_cl = caminho.contains(TOK_206SEMCL);
+                    if let Some(spec) = range.strip_prefix("bytes=") {
+                        let (a, b) = spec.split_once('-').unwrap_or(("", ""));
+                        let ini: usize = a.parse().unwrap_or(0);
+                        let fim: usize = if b.is_empty() {
+                            total.len() - 1
+                        } else {
+                            b.parse().unwrap_or(total.len() - 1)
+                        };
+                        (
+                            206,
+                            vec![format!("Content-Range: bytes {ini}-{fim}/{}", total.len())],
+                            total[ini..=fim].to_vec(),
+                            sem_cl,
+                        )
+                    } else {
+                        (200, vec![], total, sem_cl)
+                    }
+                } else if caminho.contains(TOK_REDIR) {
+                    (
+                        302,
+                        vec![format!(
+                            "Location: http://127.0.0.1:{porta}/api/internal/stream/{TOK_BOM}"
+                        )],
+                        Vec::new(),
+                        false,
                     )
                 } else {
-                    (200, vec![], total)
-                }
-            } else if caminho.contains(TOK_REDIR) {
-                (
-                    302,
-                    vec![format!(
-                        "Location: http://127.0.0.1:{porta}/api/internal/stream/{TOK_BOM}"
-                    )],
-                    Vec::new(),
-                )
-            } else {
-                (404, vec![], b"sumiu".to_vec())
-            };
-            let mut resp = format!(
-                "HTTP/1.1 {status} X\r\nContent-Type: application/octet-stream\r\nContent-Length: {}\r\n",
-                corpo.len()
-            );
+                    (404, vec![], b"sumiu".to_vec(), false)
+                };
+            let mut resp =
+                format!("HTTP/1.1 {status} X\r\nContent-Type: application/octet-stream\r\n");
+            if !sem_cl {
+                resp.push_str(&format!("Content-Length: {}\r\n", corpo.len()));
+            }
             for h in &extra {
                 resp.push_str(&format!("{h}\r\n"));
             }
@@ -1058,4 +1240,1796 @@ fn paridade_modo_publico_das_apis() {
     let r = pedido(rs, "GET", "/painel", &[("Accept-Language", "pt-BR")], b"");
     iguais(&p, &r, "painel público");
     assert!(p.texto().contains("const IS_PUBLIC_MODE = true;"));
+}
+
+/// Matriz do stream reverso do Mocambo (rodada 4 da ph7 do #79):
+/// ramos que a suíte principal não exercita — 416 do upstream com
+/// Content-Range válido/inválido, 206 sem Content-Length ou com
+/// Content-Range quebrado, 500, fatias de borda nas fronteiras,
+/// queima por views no stream, disposição por mime e pela URL, e
+/// upstream sem Content-Length. Tudo conferido contra o PHP real,
+/// inclusive os cabeçalhos assinados pela borda.
+#[test]
+fn paridade_stream_mocambo_matriz() {
+    if !php_disponivel() {
+        eprintln!("php ausente no PATH: teste de paridade ignorado");
+        return;
+    }
+    let stub = sobe_stub_mocambo();
+    let base_stub = format!("http://127.0.0.1:{stub}");
+    let par = sobe_par(
+        "m",
+        &[
+            ("FUXICO_MOCAMBO_SECRET", SEGREDO_MOCAMBO),
+            ("FUXICO_MOCAMBO_STREAM_BASE_URL", &base_stub),
+        ],
+    );
+    let (php, rs) = (par.php, par.rs);
+    let (ak, av) = auth_mestre();
+    let mestre: &[(&str, &str)] = &[(&ak, &av)];
+    let val: &[(&str, &str)] = &[("X-Mocambo-Validation-Token", SEGREDO_MOCAMBO), JSON_CT];
+
+    fn corpo_share(token: &str, base: &str, slug: &str, tamanho: i64, extras: &str) -> String {
+        format!(
+            "{{\"mocambo_token\":\"{token}\",\"mocambo_stream_url\":\"{base}/api/internal/stream/{token}\",\"file_name\":\"doc.txt\",\"file_size\":{tamanho},\"slug\":\"{slug}\"{extras}}}"
+        )
+    }
+    let cria = |porta: u16, corpo: &str| {
+        pedido(porta, "POST", "/api/mocambo/share", val, corpo.as_bytes())
+    };
+    let baixa = |porta: u16, caminho: &str, range: Option<&str>| {
+        let mut hs: Vec<(&str, &str)> = vec![CURL];
+        if let Some(r) = range {
+            hs.push(("Range", r));
+        }
+        pedido(porta, "GET", caminho, &hs, b"")
+    };
+
+    // ---------- A. 416 do upstream ----------
+    for (token, slug, esperado, rotulo) in [
+        (
+            TOK_416BOM,
+            "s416b",
+            "bytes */999",
+            "416 upstream CR válido ecoa",
+        ),
+        (
+            TOK_416RUIM,
+            "s416r",
+            "bytes */19",
+            "416 upstream CR inválido sintetiza",
+        ),
+    ] {
+        let c = cria(rs, &corpo_share(token, &base_stub, slug, 19, ""));
+        assert_eq!(c.status, 201, "{rotulo}: share {}", c.texto());
+        let p = baixa(php, &format!("/{slug}"), None);
+        let r = baixa(rs, &format!("/{slug}"), None);
+        iguais_h(&p, &r, rotulo);
+        assert_eq!(p.status, 416, "{rotulo}");
+        assert_eq!(p.header("content-range"), esperado, "{rotulo}");
+    }
+    // Total zero com Range: sem fatia, 200 vazio.
+    let c = cria(rs, &corpo_share(TOK_ZERO, &base_stub, "szero", 0, ""));
+    assert_eq!(c.status, 201, "zero: {}", c.texto());
+    let p = baixa(php, "/szero", Some("bytes=0-0"));
+    let r = baixa(rs, "/szero", Some("bytes=0-0"));
+    iguais_hcl(&p, &r, "total zero com range");
+    assert_eq!(p.status, 200, "total zero");
+    // O Content-Length do upstream manda no total, não o file_size.
+    let c = cria(rs, &corpo_share(TOK_BOM, &base_stub, "smentira", 999, ""));
+    assert_eq!(c.status, 201, "mentira: {}", c.texto());
+    let p = baixa(php, "/smentira", Some("bytes=0-4"));
+    let r = baixa(rs, "/smentira", Some("bytes=0-4"));
+    iguais_hcl(&p, &r, "total pelo CL do upstream");
+    assert_eq!(p.header("content-range"), "bytes 0-4/19");
+    let c = cria(rs, &corpo_share(TOK_BOM, &base_stub, "smentira5", 5, ""));
+    assert_eq!(c.status, 201, "mentira5: {}", c.texto());
+    let p = baixa(php, "/smentira5", Some("bytes=10-15"));
+    let r = baixa(rs, "/smentira5", Some("bytes=10-15"));
+    iguais_hcl(&p, &r, "total pelo CL maior que o file_size");
+    assert_eq!(p.status, 206);
+    let c = cria(rs, &corpo_share(TOK_416RUIM, &base_stub, "s416z", 0, ""));
+    assert_eq!(c.status, 201, "416 sem tamanho: {}", c.texto());
+    let p = baixa(php, "/s416z", None);
+    let r = baixa(rs, "/s416z", None);
+    iguais_h(&p, &r, "416 upstream CR inválido sem tamanho");
+    assert_eq!(p.header("content-range"), "bytes */*");
+
+    // ---------- B. 206 do upstream, variantes ----------
+    let c = cria(rs, &corpo_share(TOK_206SEMCL, &base_stub, "s206sc", 10, ""));
+    assert_eq!(c.status, 201, "206 sem CL: {}", c.texto());
+    let p = baixa(php, "/s206sc", Some("bytes=2-5"));
+    let r = baixa(rs, "/s206sc", Some("bytes=2-5"));
+    iguais_hcl(&p, &r, "206 upstream sem content-length");
+    assert_eq!(p.status, 206);
+    assert_eq!(p.header("content-length"), "4");
+    assert_eq!(p.body, b"2345");
+    for (token, slug, rotulo) in [
+        (TOK_206CRRUIM, "s206cr", "206 CR quebrado"),
+        (TOK_206SEMCR, "s206sr", "206 sem CR"),
+    ] {
+        let c = cria(rs, &corpo_share(token, &base_stub, slug, 10, ""));
+        assert_eq!(c.status, 201, "{rotulo}: {}", c.texto());
+        let p = baixa(php, &format!("/{slug}"), Some("bytes=0-3"));
+        let r = baixa(rs, &format!("/{slug}"), Some("bytes=0-3"));
+        iguais_h(&p, &r, rotulo);
+        assert_eq!(p.status, 502, "{rotulo}");
+    }
+
+    // ---------- C. 500 do upstream ----------
+    let c = cria(rs, &corpo_share(TOK_500, &base_stub, "s500", 19, ""));
+    assert_eq!(c.status, 201, "500: {}", c.texto());
+    let p = baixa(php, "/s500", None);
+    let r = baixa(rs, "/s500", None);
+    iguais_h(&p, &r, "500 upstream");
+    assert_eq!(p.status, 502);
+
+    // ---------- D. fatias de borda (upstream 200) ----------
+    let c = cria(rs, &corpo_share(TOK_BOM, &base_stub, "sfatia", 19, ""));
+    assert_eq!(c.status, 201, "fatia: {}", c.texto());
+    for (range, rotulo) in [
+        ("bytes=-0", "sufixo zero"),
+        ("bytes=-99", "sufixo maior que o total"),
+        ("bytes=-3", "sufixo três"),
+        ("bytes=5-2", "início depois do fim"),
+        ("bytes=0-99", "fim além do total"),
+        ("bytes=18-18", "último byte"),
+        ("bytes=19-19", "início no total"),
+        ("bytes=", "spec vazio"),
+        ("bytes=5-", "aberto no fim"),
+        ("bytes=0-", "aberto do início"),
+        ("items=0-4", "unidade estranha"),
+    ] {
+        let p = baixa(php, "/sfatia", Some(range));
+        let r = baixa(rs, "/sfatia", Some(range));
+        iguais_h(&p, &r, rotulo);
+    }
+
+    for (range, cl, rotulo) in [
+        ("bytes=-99", "19", "CL sufixo maior"),
+        ("bytes=-3", "3", "CL sufixo três"),
+        ("bytes=18-18", "1", "CL último byte"),
+        ("bytes=0-99", "19", "CL fim além"),
+    ] {
+        let p = baixa(php, "/sfatia", Some(range));
+        let r = baixa(rs, "/sfatia", Some(range));
+        iguais_hcl(&p, &r, rotulo);
+        assert_eq!(p.header("content-length"), cl, "{rotulo}");
+    }
+
+    // ---------- E. queima por views no stream ----------
+    // max_downloads=1 via PATCH: o primeiro stream conta e queima.
+    for (porta, slug, rotulo) in [(php, "qmaxphp", "queima php"), (rs, "qmaxrs", "queima rs")] {
+        let c = cria(porta, &corpo_share(TOK_BOM, &base_stub, slug, 19, ""));
+        assert_eq!(c.status, 201, "{rotulo}: {}", c.texto());
+        let patch = pedido(
+            porta,
+            "PATCH",
+            &format!("/api/items/{slug}"),
+            &[(&ak, &av), JSON_CT],
+            br#"{"max_downloads":1}"#,
+        );
+        assert_eq!(patch.status, 200, "{rotulo} patch: {}", patch.texto());
+        let d1 = baixa(porta, &format!("/{slug}"), None);
+        assert_eq!(d1.status, 200, "{rotulo} primeiro");
+        let d2 = baixa(porta, &format!("/{slug}"), None);
+        assert_eq!(d2.status, 404, "{rotulo} queimou");
+    }
+    // 206 com ini=0 conta a view; com ini>0, não.
+    for (porta, slug, rotulo) in [
+        (php, "q206php", "206 ini0 php"),
+        (rs, "q206rs", "206 ini0 rs"),
+    ] {
+        let c = cria(porta, &corpo_share(TOK_FAIXA, &base_stub, slug, 10, ""));
+        assert_eq!(c.status, 201, "{rotulo}: {}", c.texto());
+        let patch = pedido(
+            porta,
+            "PATCH",
+            &format!("/api/items/{slug}"),
+            &[(&ak, &av), JSON_CT],
+            br#"{"max_downloads":1}"#,
+        );
+        assert_eq!(patch.status, 200, "{rotulo} patch");
+        let d1 = baixa(porta, &format!("/{slug}"), Some("bytes=2-5"));
+        assert_eq!(d1.status, 206, "{rotulo} parcial");
+        let d2 = baixa(porta, &format!("/{slug}"), None);
+        assert_eq!(d2.status, 200, "{rotulo} ini>0 não contou");
+        let d3 = baixa(porta, &format!("/{slug}"), None);
+        assert_eq!(d3.status, 404, "{rotulo} o 200 contou e queimou");
+        // E o ini=0: outro share, mesma regra.
+        let slug2 = format!("{slug}z");
+        let c = cria(porta, &corpo_share(TOK_FAIXA, &base_stub, &slug2, 10, ""));
+        assert_eq!(c.status, 201, "{rotulo} share2");
+        let patch = pedido(
+            porta,
+            "PATCH",
+            &format!("/api/items/{slug2}"),
+            &[(&ak, &av), JSON_CT],
+            br#"{"max_downloads":1}"#,
+        );
+        assert_eq!(patch.status, 200, "{rotulo} patch2");
+        let d1 = baixa(porta, &format!("/{slug2}"), Some("bytes=0-3"));
+        assert_eq!(d1.status, 206, "{rotulo} ini0 parcial");
+        let d2 = baixa(porta, &format!("/{slug2}"), None);
+        assert_eq!(d2.status, 404, "{rotulo} ini=0 contou e queimou");
+    }
+
+    // Queima na fatia de borda: Range 0-4 sobre upstream 200 conta.
+    for (porta, slug, rotulo) in [
+        (php, "qfatphp", "fatia queima php"),
+        (rs, "qfatrs", "fatia queima rs"),
+    ] {
+        let c = cria(porta, &corpo_share(TOK_BOM, &base_stub, slug, 19, ""));
+        assert_eq!(c.status, 201, "{rotulo}: {}", c.texto());
+        let patch = pedido(
+            porta,
+            "PATCH",
+            &format!("/api/items/{slug}"),
+            &[(&ak, &av), JSON_CT],
+            br#"{"max_downloads":1}"#,
+        );
+        assert_eq!(patch.status, 200, "{rotulo} patch");
+        let d1 = baixa(porta, &format!("/{slug}"), Some("bytes=0-4"));
+        assert_eq!(d1.status, 206, "{rotulo} fatia");
+        let d2 = baixa(porta, &format!("/{slug}"), None);
+        assert_eq!(d2.status, 404, "{rotulo} fatia ini=0 contou e queimou");
+    }
+
+    // ---------- F. mime e disposição ----------
+    for (mime, nome, slug, rotulo) in [
+        ("image/png", "foto.png", "sfoto", "png inline"),
+        ("application/pdf", "doc.pdf", "spdf", "pdf inline"),
+        ("application/zip", "pacote.zip", "szip", "zip anexo"),
+        ("text/plain", "nota.txt", "stxt", "texto inline"),
+        ("audio/mpeg", "som.mp3", "saudio", "áudio inline"),
+    ] {
+        let extras = format!(",\"mime_type\":\"{mime}\",\"file_name\":\"{nome}\"");
+        let corpo = corpo_share(TOK_BOM, &base_stub, slug, 19, &extras);
+        let c = cria(rs, &corpo);
+        assert_eq!(c.status, 201, "{rotulo}: {}", c.texto());
+        let p = baixa(php, &format!("/{slug}"), None);
+        let r = baixa(rs, &format!("/{slug}"), None);
+        iguais_hcl(&p, &r, rotulo);
+    }
+    // O nome da disposição vem da URL com 3+ segmentos
+    // (`count($parts) > 2` do PHP); com 2, vale o nome original.
+    let p = baixa(php, "/sfatia/outro.bin", None);
+    let r = baixa(rs, "/sfatia/outro.bin", None);
+    iguais_hcl(&p, &r, "nome com 2 segmentos");
+    assert_eq!(
+        p.header("content-disposition"),
+        "attachment; filename=\"doc.txt\""
+    );
+    let p = baixa(php, "/sfatia/pasta/outro.bin", None);
+    let r = baixa(rs, "/sfatia/pasta/outro.bin", None);
+    iguais_hcl(&p, &r, "nome pela URL");
+    assert_eq!(
+        p.header("content-disposition"),
+        "attachment; filename=\"outro.bin\""
+    );
+
+    // ---------- G. upstream sem Content-Length ----------
+    let c = cria(rs, &corpo_share(TOK_SEMCL, &base_stub, "ssemcl", 0, ""));
+    assert_eq!(c.status, 201, "semcl0: {}", c.texto());
+    let p = baixa(php, "/ssemcl", None);
+    let r = baixa(rs, "/ssemcl", None);
+    iguais_h(&p, &r, "sem CL e sem tamanho");
+    assert_eq!(p.status, 200);
+    let p = baixa(php, "/ssemcl", Some("bytes=0-3"));
+    let r = baixa(rs, "/ssemcl", Some("bytes=0-3"));
+    iguais_h(&p, &r, "sem total não fatia");
+    assert_eq!(p.status, 200);
+    let p = baixa(php, "/ssemcl", Some("bytes=banana"));
+    let r = baixa(rs, "/ssemcl", Some("bytes=banana"));
+    iguais_h(&p, &r, "sem total range inválido");
+    assert_eq!(p.header("content-range"), "bytes */*");
+    let c = cria(rs, &corpo_share(TOK_SEMCL, &base_stub, "ssemcl19", 19, ""));
+    assert_eq!(c.status, 201, "semcl19: {}", c.texto());
+    let p = baixa(php, "/ssemcl19", Some("bytes=0-3"));
+    let r = baixa(rs, "/ssemcl19", Some("bytes=0-3"));
+    iguais_hcl(&p, &r, "sem CL com tamanho fatia");
+    assert_eq!(p.status, 206);
+    assert_eq!(p.body, b"cont");
+
+    // ---------- H. slug do share ----------
+    for (slug, rotulo) in [
+        ("com espaco", "slug com espaço"),
+        ("a.b", "slug com ponto"),
+        ("é", "slug unicode"),
+    ] {
+        let corpo = corpo_share(TOK_BOM, &base_stub, slug, 19, "");
+        let p = cria(php, &corpo);
+        let r = cria(rs, &corpo);
+        iguais(&p, &r, rotulo);
+        assert_eq!(p.status, 422, "{rotulo}");
+    }
+    // Slug válido: um servidor de cada vez (o banco é partilhado e o
+    // segundo criador veria 409).
+    let corpo = corpo_share(TOK_BOM, &base_stub, "a_b-c9", 19, "");
+    let p = cria(php, &corpo);
+    assert_eq!(p.status, 201, "slug válido php: {}", p.texto());
+    let d = pedido(php, "DELETE", "/api/mocambo/share/a_b-c9", val, b"");
+    assert_eq!(d.status, 200, "limpa slug válido");
+    let r = cria(rs, &corpo);
+    assert_eq!(r.status, 201, "slug válido rs: {}", r.texto());
+
+    // ---------- I. DELETE com slug estranho ----------
+    let p = pedido(php, "DELETE", "/api/mocambo/share/", val, b"");
+    let r = pedido(rs, "DELETE", "/api/mocambo/share/", val, b"");
+    iguais(&p, &r, "delete share slug vazio");
+    let p = pedido(php, "DELETE", "/api/mocambo/share/a/b", val, b"");
+    let r = pedido(rs, "DELETE", "/api/mocambo/share/a/b", val, b"");
+    iguais(&p, &r, "delete share slug com barra");
+
+    // Stats seguem íntegras depois da matriz.
+    let p = pedido(php, "GET", "/api/stats", mestre, b"");
+    let r = pedido(rs, "GET", "/api/stats", mestre, b"");
+    iguais(&p, &r, "stats depois da matriz");
+}
+
+/// Normaliza um corpo de resposta de PATCH de item para comparação
+/// entre gêmeos: id, x_token e created_at são sorteados/temporais.
+fn normaliza_item(json: &str, tira_exp: bool) -> String {
+    let mut s = json.to_string();
+    for chave in ["\"id\":\"", "\"x_token\":\""] {
+        if let Some(i) = s.find(chave) {
+            let ini = i + chave.len();
+            if let Some(f) = s[ini..].find('"') {
+                s.replace_range(i..ini + f + 1, &format!("{chave}\""));
+            }
+        }
+    }
+    for chave in ["\"created_at\":", "\"expires_at\":"] {
+        if chave == "\"expires_at\":" && !tira_exp {
+            continue;
+        }
+        if let Some(i) = s.find(chave) {
+            let ini = i + chave.len();
+            let fim = s[ini..]
+                .find(|c: char| !c.is_ascii_digit() && c != '-')
+                .map(|f| ini + f)
+                .unwrap_or(s.len());
+            s.replace_range(ini..fim, "0");
+        }
+    }
+    s
+}
+
+/// Extrai um campo numérico simples de um JSON raso (`"campo":123`).
+fn campo_num(json: &str, campo: &str) -> i64 {
+    let chave = format!("\"{campo}\":");
+    let ini = json
+        .find(&chave)
+        .unwrap_or_else(|| panic!("campo {campo} em {json}"))
+        + chave.len();
+    let resto = &json[ini..];
+    let fim = resto
+        .find(|c: char| !c.is_ascii_digit() && c != '-')
+        .unwrap_or(resto.len());
+    resto[..fim].parse().expect("número do campo")
+}
+
+/// Matriz da API (rodada 4 da ph7 do #79): validação de usuárias,
+/// PATCH de item gêmeo campo a campo (o estado editado por um
+/// servidor é lido pelo outro e comparado ao gêmeo editado pelo
+/// outro), filtros de items/stats e exclusão em massa.
+#[test]
+fn paridade_api_matriz_edicao_e_usuarios() {
+    if !php_disponivel() {
+        eprintln!("php ausente no PATH: teste de paridade ignorado");
+        return;
+    }
+    let par = sobe_par("e", &[]);
+    let (php, rs) = (par.php, par.rs);
+    let (ak, av) = auth_mestre();
+    let mestre: &[(&str, &str)] = &[(&ak, &av)];
+
+    // ---------- criar_usuario: validação ----------
+    let cria_user = |porta: u16, corpo: &[u8]| {
+        pedido(porta, "POST", "/api/users", &[(&ak, &av), JSON_CT], corpo)
+    };
+    for (corpo, rotulo) in [
+        (br#"{"username":"a"}"#.as_slice(), "username curto"),
+        (br#"{"username":"abcdefghijklmnopqrstuvwxyzabcdefg"}"#.as_slice(), "username 33"),
+        ("{\"username\":\"com espaço\"}".as_bytes(), "username espaço"),
+        (br#"{"username":""}"#.as_slice(), "username vazio"),
+        (br#"{}"#.as_slice(), "sem username"),
+        (br#"{"username":"boa","token":"abc"}"#.as_slice(), "token curto"),
+        (
+            br#"{"username":"boa","token":"abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxy"}"#.as_slice(),
+            "token 129",
+        ),
+        (
+            br#"{"username":"boa","token":"ficha-paridade78"}"#.as_slice(),
+            "token do mestre",
+        ),
+    ] {
+        let p = cria_user(php, corpo);
+        let r = cria_user(rs, corpo);
+        iguais(&p, &r, rotulo);
+    }
+    // Sucessos: cria uma vez (o banco é partilhado) e confere os
+    // campos estáveis; a lista lida pelo outro servidor prova a
+    // gravação, e a repetição dá 409 nos dois.
+    for (corpo, username, role, rotulo) in [
+        (
+            br#"{"username":"maria"}"#.as_slice(),
+            "maria",
+            "member",
+            "cria maria",
+        ),
+        (
+            br#"{"username":"chefa","role":"admin","token":"ficha-da-chefa"}"#.as_slice(),
+            "chefa",
+            "admin",
+            "cria chefa admin",
+        ),
+        (
+            br#"{"username":"a.b_c-d","role":"ADMIN","token":"ficha-do-ponto"}"#.as_slice(),
+            "a.b_c-d",
+            "member",
+            "role maiúsculo vira member",
+        ),
+        (
+            br#"{"username":"outra","role":"outro","token":"ficha-da-outra"}"#.as_slice(),
+            "outra",
+            "member",
+            "role estranho vira member",
+        ),
+    ] {
+        let p = cria_user(php, corpo);
+        assert_eq!(p.status, 201, "{rotulo} php: {}", p.texto());
+        assert!(
+            p.texto().contains(&format!("\"username\":\"{username}\"")),
+            "{rotulo}: {}",
+            p.texto()
+        );
+        assert!(
+            p.texto().contains(&format!("\"role\":\"{role}\"")),
+            "{rotulo}: {}",
+            p.texto()
+        );
+        let lista_rs = pedido(rs, "GET", "/api/users", mestre, b"");
+        assert!(
+            lista_rs
+                .texto()
+                .contains(&format!("\"username\":\"{username}\"")),
+            "{rotulo} na lista rs"
+        );
+        // Apaga e recria pelo RS: o papel gravado tem que ser o mesmo.
+        let id_tmp = {
+            let marca = format!("\"username\":\"{username}\"");
+            let pos = lista_rs.texto().find(&marca).expect("id da criada");
+            let antes = &lista_rs.texto()[..pos];
+            let ini = antes.rfind("\"id\":\"").expect("id") + 6;
+            let fim = antes[ini..].find('"').expect("fim id") + ini;
+            antes[ini..fim].to_string()
+        };
+        let del = pedido(rs, "DELETE", &format!("/api/users/{id_tmp}"), mestre, b"");
+        assert_eq!(del.status, 200, "{rotulo} delete: {}", del.texto());
+        let r = cria_user(rs, corpo);
+        assert_eq!(r.status, 201, "{rotulo} rs: {}", r.texto());
+        assert!(
+            r.texto().contains(&format!("\"role\":\"{role}\"")),
+            "{rotulo} papel rs: {}",
+            r.texto()
+        );
+        let p = cria_user(php, corpo);
+        let r = cria_user(rs, corpo);
+        iguais(&p, &r, "duplicada 409");
+        assert_eq!(p.status, 409);
+    }
+    // Fichas nas fronteiras do comprimento: 4 e 128 valem.
+    for (nome, ficha) in [("f4", "abcd"), ("f128", "abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwx")] {
+        assert_eq!(ficha.len(), 4.max(ficha.len()).min(128), "ficha de fronteira");
+        let corpo = format!("{{\"username\":\"{nome}\",\"token\":\"{ficha}\"}}");
+        let p = cria_user(php, corpo.as_bytes());
+        assert_eq!(p.status, 201, "ficha {nome} php: {}", p.texto());
+        let lista = pedido(rs, "GET", "/api/users", mestre, b"");
+        let marca = format!("\"username\":\"{nome}\"");
+        let pos = lista.texto().find(&marca).expect("id fronteira");
+        let antes = &lista.texto()[..pos];
+        let ini = antes.rfind("\"id\":\"").expect("id") + 6;
+        let fim = antes[ini..].find('"').expect("fim") + ini;
+        let id = antes[ini..fim].to_string();
+        let del = pedido(rs, "DELETE", &format!("/api/users/{id}"), mestre, b"");
+        assert_eq!(del.status, 200, "limpa {nome}");
+        let r = cria_user(rs, corpo.as_bytes());
+        assert_eq!(r.status, 201, "ficha {nome} rs: {}", r.texto());
+        let lista = pedido(php, "GET", "/api/users", mestre, b"");
+        let pos = lista.texto().find(&marca).expect("id fronteira 2");
+        let antes = &lista.texto()[..pos];
+        let ini = antes.rfind("\"id\":\"").expect("id") + 6;
+        let fim = antes[ini..].find('"').expect("fim") + ini;
+        let id = antes[ini..fim].to_string();
+        let del = pedido(php, "DELETE", &format!("/api/users/{id}"), mestre, b"");
+        assert_eq!(del.status, 200, "limpa {nome} de novo");
+    }
+    // Token já usado por outra usuária: 409.
+    let p = cria_user(php, br#"{"username":"ladra","token":"ficha-da-chefa"}"#);
+    let r = cria_user(rs, br#"{"username":"ladra","token":"ficha-da-chefa"}"#);
+    iguais(&p, &r, "token em uso 409");
+    assert_eq!(p.status, 409);
+    // Token com prefixo Bearer do mestre: em uso (a checagem despoja).
+    let p = cria_user(
+        php,
+        br#"{"username":"ladra2","token":"Bearer ficha-paridade78"}"#,
+    );
+    let r = cria_user(
+        rs,
+        br#"{"username":"ladra2","token":"Bearer ficha-paridade78"}"#,
+    );
+    iguais(&p, &r, "token Bearer do mestre 409");
+    // Cadastro por formulário (Campo::Texto).
+    let form: &[(&str, &str)] = &[
+        (&ak, &av),
+        ("Content-Type", "application/x-www-form-urlencoded"),
+    ];
+    let p = pedido(
+        php,
+        "POST",
+        "/api/users",
+        form,
+        b"username=formosa&token=ficha-formosa&role=admin",
+    );
+    assert_eq!(p.status, 201, "form php: {}", p.texto());
+    assert!(p.texto().contains("\"role\":\"admin\""));
+    let r = pedido(
+        rs,
+        "POST",
+        "/api/users",
+        form,
+        b"username=formosa&token=ficha-formosa&role=admin",
+    );
+    assert_eq!(r.status, 409, "form repetida rs: {}", r.texto());
+
+    // Ids das usuárias criadas, para as rotas com {id}.
+    let lista = pedido(rs, "GET", "/api/users", mestre, b"");
+    let id_de = |nome: &str| -> String {
+        let marca = format!("\"username\":\"{nome}\"");
+        let pos = lista
+            .texto()
+            .find(&marca)
+            .unwrap_or_else(|| panic!("usuária {nome} na lista"));
+        let antes = &lista.texto()[..pos];
+        let ini = antes.rfind("\"id\":\"").expect("id antes do nome") + 6;
+        let fim = antes[ini..].find('"').expect("fim do id") + ini;
+        antes[ini..fim].to_string()
+    };
+    let id_maria = id_de("maria");
+    let id_chefa = id_de("chefa");
+
+    // ---------- regeneração de ficha ----------
+    let regen = |porta: u16, id: &str, corpo: &[u8]| {
+        pedido(
+            porta,
+            "POST",
+            &format!("/api/users/{id}/token"),
+            &[(&ak, &av), JSON_CT],
+            corpo,
+        )
+    };
+    let p = regen(php, "inexistente", br#"{"token":"ficha-nova-1"}"#);
+    let r = regen(rs, "inexistente", br#"{"token":"ficha-nova-1"}"#);
+    iguais(&p, &r, "regen id inexistente 404");
+    assert_eq!(p.status, 404);
+    let p = regen(php, &id_maria, br#"{"token":"abc"}"#);
+    let r = regen(rs, &id_maria, br#"{"token":"abc"}"#);
+    iguais(&p, &r, "regen token curto 400");
+    let p = regen(php, &id_maria, br#"{"token":"ficha-da-outra"}"#);
+    let r = regen(rs, &id_maria, br#"{"token":"ficha-da-outra"}"#);
+    iguais(&p, &r, "regen token em uso 409");
+    let p = regen(php, &id_maria, br#"{"token":"ficha-nova-da-maria"}"#);
+    assert_eq!(p.status, 200, "regen php: {}", p.texto());
+    let me = pedido(
+        rs,
+        "GET",
+        "/api/me",
+        &[("Authorization", "Bearer ficha-nova-da-maria")],
+        b"",
+    );
+    assert_eq!(me.status, 200, "maria com ficha nova: {}", me.texto());
+    assert!(me.texto().contains("\"username\":\"maria\""));
+    // Segmentos estranhos nas rotas de usuária.
+    for (caminho, rotulo) in [
+        ("/api/users/a.b/token", "segmento com ponto"),
+        ("/api/users//token", "segmento vazio"),
+    ] {
+        let p = pedido(
+            php,
+            "POST",
+            caminho,
+            &[(&ak, &av), JSON_CT],
+            br#"{"token":"ficha-qualquer"}"#,
+        );
+        let r = pedido(
+            rs,
+            "POST",
+            caminho,
+            &[(&ak, &av), JSON_CT],
+            br#"{"token":"ficha-qualquer"}"#,
+        );
+        iguais(&p, &r, rotulo);
+    }
+    // DELETE de usuária: a maria sai; a chefa (admin de tabela) fica.
+    let p = pedido(
+        php,
+        "DELETE",
+        &format!("/api/users/{id_maria}"),
+        mestre,
+        b"",
+    );
+    let r = pedido(rs, "DELETE", &format!("/api/users/{id_maria}"), mestre, b"");
+    // O banco é partilhado: quem apaga primeiro vence; o outro vê 404.
+    assert!(
+        p.status == 200 || p.status == 404,
+        "delete maria php: {}",
+        p.texto()
+    );
+    assert!(
+        r.status == 200 || r.status == 404,
+        "delete maria rs: {}",
+        r.texto()
+    );
+    assert!(pedido(rs, "GET", "/api/users", mestre, b"")
+        .texto()
+        .contains("chefa"));
+
+    // ---------- PATCH gêmeo ----------
+    let maria: &[(&str, &str)] = &[("Authorization", "Bearer ficha-nova-da-maria")];
+    let _ = maria;
+    let sobe = |nome: &str, conteudo: &[u8]| {
+        let up = sobe_upload(php, FICHA, &[("customName", nome)], (nome, conteudo));
+        assert_eq!(up.status, 200, "upload {nome}: {}", up.texto());
+        nome.trim_end_matches(".txt")
+            .trim_end_matches(".md")
+            .to_string()
+    };
+    let patch = |porta: u16, slug: &str, ct: (&str, &str), corpo: &[u8]| {
+        pedido(
+            porta,
+            "PATCH",
+            &format!("/api/items/{slug}"),
+            &[(&ak, &av), ct],
+            corpo,
+        )
+    };
+    let caso_patch =
+        |rotulo: &str, nome: &str, conteudo: &[u8], ct: (&str, &str), corpo: &[u8], solto: bool| {
+            let slug = sobe(nome, conteudo);
+            let r1 = patch(rs, &slug, ct, corpo);
+            assert_eq!(r1.status, 200, "{rotulo} patch rs: {}", r1.texto());
+            let p1 = patch(php, &slug, JSON_CT, b"{}");
+            assert_eq!(
+                normaliza_item(&p1.texto(), solto),
+                normaliza_item(&r1.texto(), solto),
+                "{rotulo}: rs editou, php leu"
+            );
+            let del = pedido(rs, "DELETE", &format!("/api/items/{slug}"), mestre, b"");
+            assert_eq!(del.status, 200, "{rotulo} delete: {}", del.texto());
+            let slug = sobe(nome, conteudo);
+            let p2 = patch(php, &slug, ct, corpo);
+            assert_eq!(p2.status, 200, "{rotulo} patch php: {}", p2.texto());
+            let r2 = patch(rs, &slug, JSON_CT, b"{}");
+            assert_eq!(
+                normaliza_item(&r2.texto(), solto),
+                normaliza_item(&p2.texto(), solto),
+                "{rotulo}: php editou, rs leu"
+            );
+            assert_eq!(
+                normaliza_item(&p2.texto(), solto),
+                normaliza_item(&r1.texto(), solto),
+                "{rotulo}: gêmeos iguais"
+            );
+            let del = pedido(rs, "DELETE", &format!("/api/items/{slug}"), mestre, b"");
+            assert_eq!(del.status, 200, "{rotulo} delete final");
+        };
+    let form_ct: (&str, &str) = ("Content-Type", "application/x-www-form-urlencoded");
+    caso_patch(
+        "expires null",
+        "c01.txt",
+        b"conteudo\n",
+        JSON_CT,
+        br#"{"expires_at":null}"#,
+        false,
+    );
+    caso_patch(
+        "expires vazio",
+        "c02.txt",
+        b"conteudo\n",
+        JSON_CT,
+        br#"{"expires_at":""}"#,
+        false,
+    );
+    caso_patch(
+        "expires never",
+        "c03.txt",
+        b"conteudo\n",
+        JSON_CT,
+        br#"{"expires_at":"never"}"#,
+        false,
+    );
+    caso_patch(
+        "expires zero str",
+        "c04.txt",
+        b"conteudo\n",
+        JSON_CT,
+        br#"{"expires_at":"0"}"#,
+        false,
+    );
+    caso_patch(
+        "expires zero num",
+        "c05.txt",
+        b"conteudo\n",
+        JSON_CT,
+        br#"{"expires_at":0}"#,
+        false,
+    );
+    caso_patch(
+        "expires data",
+        "c06.txt",
+        b"conteudo\n",
+        JSON_CT,
+        br#"{"expires_at":"2030-01-01"}"#,
+        false,
+    );
+    caso_patch(
+        "expires num absoluto",
+        "c41.txt",
+        b"conteudo\n",
+        JSON_CT,
+        br#"{"expires_at":1893456000}"#,
+        false,
+    );
+    // Numérico pequeno é duração em horas (parse_expiration): os
+    // gêmeos têm que concordar no valor a menos de segundos.
+    {
+        let slug = sobe("c42.txt", b"conteudo\n");
+        let r1 = patch(rs, &slug, JSON_CT, br#"{"expires_at":5}"#);
+        assert_eq!(r1.status, 200, "expires 5 rs: {}", r1.texto());
+        let exp_rs = campo_num(&r1.texto(), "expires_at");
+        let del = pedido(rs, "DELETE", &format!("/api/items/{slug}"), mestre, b"");
+        assert_eq!(del.status, 200);
+        let slug = sobe("c42.txt", b"conteudo\n");
+        let p2 = patch(php, &slug, JSON_CT, br#"{"expires_at":5}"#);
+        assert_eq!(p2.status, 200, "expires 5 php: {}", p2.texto());
+        let exp_php = campo_num(&p2.texto(), "expires_at");
+        assert!(
+            exp_rs > 0 && (exp_rs - exp_php).abs() <= 15,
+            "expires 5: rs {exp_rs} x php {exp_php}"
+        );
+        let del = pedido(rs, "DELETE", &format!("/api/items/{slug}"), mestre, b"");
+        assert_eq!(del.status, 200);
+    }
+    caso_patch(
+        "expires banana",
+        "c07.txt",
+        b"conteudo\n",
+        JSON_CT,
+        br#"{"expires_at":"banana"}"#,
+        false,
+    );
+    // Relativo em string: os gêmeos concordam no expires_at a
+    // menos de segundos (como no caso numérico pequeno).
+    {
+        let slug = sobe("c08.txt", b"conteudo\n");
+        let r1 = patch(rs, &slug, JSON_CT, br#"{"expires_at":"2h"}"#);
+        assert_eq!(r1.status, 200, "expires 2h rs: {}", r1.texto());
+        let exp_rs = campo_num(&r1.texto(), "expires_at");
+        let del = pedido(rs, "DELETE", &format!("/api/items/{slug}"), mestre, b"");
+        assert_eq!(del.status, 200);
+        let slug = sobe("c08.txt", b"conteudo\n");
+        let p2 = patch(php, &slug, JSON_CT, br#"{"expires_at":"2h"}"#);
+        assert_eq!(p2.status, 200, "expires 2h php: {}", p2.texto());
+        let exp_php = campo_num(&p2.texto(), "expires_at");
+        assert!(
+            exp_rs > 0 && (exp_rs - exp_php).abs() <= 15,
+            "expires 2h: rs {exp_rs} x php {exp_php}"
+        );
+        let del = pedido(rs, "DELETE", &format!("/api/items/{slug}"), mestre, b"");
+        assert_eq!(del.status, 200);
+    }
+    caso_patch(
+        "expires alias",
+        "c09.txt",
+        b"conteudo\n",
+        JSON_CT,
+        br#"{"expires":"never"}"#,
+        false,
+    );
+    caso_patch(
+        "expires 2 hours texto",
+        "c43.txt",
+        b"conteudo\n",
+        JSON_CT,
+        br#"{"expires_at":"2 hours"}"#,
+        false,
+    );
+    caso_patch(
+        "expires form",
+        "c10.txt",
+        b"conteudo\n",
+        form_ct,
+        b"expires=never",
+        false,
+    );
+    caso_patch(
+        "expires form vazio",
+        "c11.txt",
+        b"conteudo\n",
+        form_ct,
+        b"expires_at=",
+        false,
+    );
+    caso_patch(
+        "max null",
+        "c12.txt",
+        b"conteudo\n",
+        JSON_CT,
+        br#"{"max_downloads":null}"#,
+        false,
+    );
+    caso_patch(
+        "max zero",
+        "c13.txt",
+        b"conteudo\n",
+        JSON_CT,
+        br#"{"max_downloads":0}"#,
+        false,
+    );
+    caso_patch(
+        "max negativo",
+        "c14.txt",
+        b"conteudo\n",
+        JSON_CT,
+        br#"{"max_downloads":-3}"#,
+        false,
+    );
+    caso_patch(
+        "max sete",
+        "c15.txt",
+        b"conteudo\n",
+        JSON_CT,
+        br#"{"max_downloads":7}"#,
+        false,
+    );
+    caso_patch(
+        "max string",
+        "c16.txt",
+        b"conteudo\n",
+        JSON_CT,
+        br#"{"max_downloads":"9"}"#,
+        false,
+    );
+    caso_patch(
+        "max form zero",
+        "c17.txt",
+        b"conteudo\n",
+        form_ct,
+        b"max_downloads=0",
+        false,
+    );
+    caso_patch(
+        "oneshot true",
+        "c18.txt",
+        b"conteudo\n",
+        JSON_CT,
+        br#"{"is_oneshot":true}"#,
+        false,
+    );
+    caso_patch(
+        "oneshot yes",
+        "c19.txt",
+        b"conteudo\n",
+        JSON_CT,
+        br#"{"is_oneshot":"yes"}"#,
+        false,
+    );
+    caso_patch(
+        "oneshot um",
+        "c20.txt",
+        b"conteudo\n",
+        JSON_CT,
+        br#"{"is_oneshot":1}"#,
+        false,
+    );
+    caso_patch(
+        "oneshot zero",
+        "c21.txt",
+        b"conteudo\n",
+        JSON_CT,
+        br#"{"is_oneshot":0}"#,
+        false,
+    );
+    caso_patch(
+        "oneshot form on",
+        "c22.txt",
+        b"conteudo\n",
+        form_ct,
+        b"is_oneshot=on",
+        false,
+    );
+    caso_patch(
+        "oneshot form vazio",
+        "c23.txt",
+        b"conteudo\n",
+        form_ct,
+        b"is_oneshot=",
+        false,
+    );
+    caso_patch(
+        "nome novo",
+        "c24.txt",
+        b"conteudo\n",
+        JSON_CT,
+        br#"{"original_name":"novo nome.txt"}"#,
+        false,
+    );
+    caso_patch(
+        "nome vazio",
+        "c25.txt",
+        b"conteudo\n",
+        JSON_CT,
+        br#"{"original_name":""}"#,
+        false,
+    );
+    caso_patch(
+        "nome espaços",
+        "c26.txt",
+        b"conteudo\n",
+        JSON_CT,
+        br#"{"original_name":"   "}"#,
+        false,
+    );
+    caso_patch(
+        "hash vazio",
+        "c27.txt",
+        b"conteudo\n",
+        JSON_CT,
+        br#"{"hash":""}"#,
+        false,
+    );
+    caso_patch(
+        "hash posto",
+        "c28.txt",
+        b"conteudo\n",
+        JSON_CT,
+        br#"{"hash":"abc123"}"#,
+        false,
+    );
+    caso_patch(
+        "recalcula",
+        "c29.txt",
+        b"conteudo\n",
+        JSON_CT,
+        br#"{"recalculate_hash":true}"#,
+        false,
+    );
+    caso_patch(
+        "recalcula falso com hash",
+        "c30.txt",
+        b"conteudo\n",
+        JSON_CT,
+        br#"{"recalculate_hash":false,"hash":"def456"}"#,
+        false,
+    );
+    caso_patch(
+        "recalcula zero",
+        "c31.txt",
+        b"conteudo\n",
+        JSON_CT,
+        br#"{"recalculate_hash":"0","hash":"def456"}"#,
+        false,
+    );
+    caso_patch(
+        "conteúdo vazio",
+        "c32.txt",
+        b"conteudo\n",
+        JSON_CT,
+        br#"{"content":""}"#,
+        false,
+    );
+    caso_patch("combinado", "c33.txt", b"conteudo\n", JSON_CT, br#"{"max_downloads":3,"expires_at":"never","is_oneshot":true,"original_name":"combo.txt"}"#, false);
+    // target_url mora no item de link.
+    let enc = pedido(
+        php,
+        "POST",
+        "/",
+        &[
+            (&ak, &av),
+            ("Content-Type", "application/x-www-form-urlencoded"),
+        ],
+        b"shorten=https://exemplo.com/pagina",
+    );
+    assert_eq!(enc.status, 200, "encurta: {}", enc.texto());
+    let slug_link = enc
+        .texto()
+        .trim()
+        .rsplit('/')
+        .next()
+        .expect("slug na resposta do encurtar")
+        .to_string();
+    let r1 = patch(
+        rs,
+        &slug_link,
+        JSON_CT,
+        br#"{"target_url":"https://exemplo.com/outra"}"#,
+    );
+    assert_eq!(r1.status, 200, "target patch rs: {}", r1.texto());
+    assert!(
+        r1.texto()
+            .contains("\"target_url\":\"https:\\/\\/exemplo.com\\/outra\""),
+        "target rs: {}",
+        r1.texto()
+    );
+    let p1 = patch(php, &slug_link, JSON_CT, br#"{"target_url":""}"#);
+    assert_eq!(p1.status, 200, "target patch php: {}", p1.texto());
+    assert!(
+        p1.texto().contains("\"target_url\":null"),
+        "target php: {}",
+        p1.texto()
+    );
+    // Tema em doc: upload de .md vira doc; o tema entra no `data`.
+    caso_patch(
+        "tema acad",
+        "c34.md",
+        b"# Titulo\n\ntexto\n",
+        JSON_CT,
+        br#"{"theme":"acad"}"#,
+        false,
+    );
+    caso_patch(
+        "tema maiúsculo",
+        "c35.md",
+        b"# Titulo\n\ntexto\n",
+        JSON_CT,
+        br#"{"theme":"ACAD"}"#,
+        false,
+    );
+    caso_patch(
+        "tema estranho",
+        "c36.md",
+        b"# Titulo\n\ntexto\n",
+        JSON_CT,
+        br#"{"theme":"outro"}"#,
+        false,
+    );
+    caso_patch(
+        "tipo doc",
+        "c37.txt",
+        b"texto puro\n",
+        JSON_CT,
+        br#"{"type":"doc"}"#,
+        false,
+    );
+    caso_patch(
+        "tipo banana",
+        "c38.txt",
+        b"texto puro\n",
+        JSON_CT,
+        br#"{"type":"banana"}"#,
+        false,
+    );
+    caso_patch(
+        "rebake doc",
+        "c39.md",
+        b"# Titulo\n\ntexto\n",
+        JSON_CT,
+        br#"{"rebake":true}"#,
+        false,
+    );
+    // PUT também edita (mesmo despacho do PHP).
+    let slug = sobe("c40.txt", b"conteudo\n");
+    let r = pedido(
+        rs,
+        "PUT",
+        &format!("/api/items/{slug}"),
+        &[(&ak, &av), JSON_CT],
+        br#"{"max_downloads":4}"#,
+    );
+    let p = pedido(
+        php,
+        "PUT",
+        &format!("/api/items/{slug}"),
+        &[(&ak, &av), JSON_CT],
+        br#"{"max_downloads":4}"#,
+    );
+    assert_eq!(
+        normaliza_item(&r.texto(), false),
+        normaliza_item(&p.texto(), false),
+        "PUT gêmeo"
+    );
+    let del = pedido(rs, "DELETE", &format!("/api/items/{slug}"), mestre, b"");
+    assert_eq!(del.status, 200);
+
+    // ---------- assados de doc conferidos no disco ----------
+    // O rebake (conteúdo, tema, troca de tipo) se prova no arquivo
+    // assado partilhado, não na resposta do PATCH.
+    let dados_dir =
+        std::env::temp_dir().join(format!("fuxico-rs-paridade78-e-{}", std::process::id()));
+    let assado = |slug: &str| -> String {
+        std::fs::read_to_string(dados_dir.join("files").join(format!("{slug}.html")))
+            .unwrap_or_default()
+    };
+    for (editor, rotulo) in [(rs, "rs"), (php, "php")] {
+        let up = sobe_upload(
+            php,
+            FICHA,
+            &[("customName", "pagina.md"), ("doc", "1")],
+            ("pagina.md", b"# Ola\n\nversao um\n"),
+        );
+        assert_eq!(up.status, 200, "{rotulo} upload doc: {}", up.texto());
+        let slug = "pagina".to_string();
+        assert!(
+            assado(&slug).contains("versao um"),
+            "{rotulo}: assado inicial"
+        );
+        let p1 = patch(
+            editor,
+            &slug,
+            JSON_CT,
+            br##"{"content":"# Ola\n\nversao dois"}"##,
+        );
+        assert_eq!(p1.status, 200, "{rotulo} conteúdo: {}", p1.texto());
+        assert!(
+            assado(&slug).contains("versao dois"),
+            "{rotulo}: rebake por conteúdo"
+        );
+        let p2 = patch(editor, &slug, JSON_CT, br#"{"theme":"acad"}"#);
+        assert_eq!(p2.status, 200, "{rotulo} tema: {}", p2.texto());
+        let cabeca = &assado(&slug)[..400.min(assado(&slug).len())];
+        assert!(
+            cabeca.contains("data-theme=\"acad\""),
+            "{rotulo}: rebake por tema: {cabeca}"
+        );
+        let leitura = patch(editor, &slug, JSON_CT, b"{}");
+        assert_eq!(
+            leitura.texto().matches("theme").count(),
+            1,
+            "{rotulo}: data com um tema só: {}",
+            leitura.texto()
+        );
+        assert!(
+            leitura.texto().contains("acad"),
+            "{rotulo}: tema acad no data"
+        );
+        let p3 = patch(editor, &slug, JSON_CT, br#"{"theme":"zine"}"#);
+        assert_eq!(p3.status, 200, "{rotulo} tema 2: {}", p3.texto());
+        let leitura = patch(editor, &slug, JSON_CT, b"{}");
+        assert_eq!(
+            leitura.texto().matches("theme").count(),
+            1,
+            "{rotulo}: data trocada sem duplicar: {}",
+            leitura.texto()
+        );
+        assert!(
+            leitura.texto().contains("zine"),
+            "{rotulo}: tema zine no data"
+        );
+        assert!(
+            !leitura.texto().contains("acad"),
+            "{rotulo}: acad saiu do data"
+        );
+        let p4 = patch(editor, &slug, JSON_CT, br#"{"type":"file"}"#);
+        assert_eq!(p4.status, 200, "{rotulo} tipo file: {}", p4.texto());
+        assert!(
+            !dados_dir
+                .join("files")
+                .join(format!("{slug}.html"))
+                .exists(),
+            "{rotulo}: virar file apaga o assado"
+        );
+        let p5 = patch(editor, &slug, JSON_CT, br#"{"type":"doc"}"#);
+        assert_eq!(p5.status, 200, "{rotulo} tipo doc: {}", p5.texto());
+        assert!(
+            assado(&slug).contains("versao dois"),
+            "{rotulo}: virar doc assa de novo"
+        );
+        // Tipo e conteúdo no mesmo pedido: o assado sai do conteúdo
+        // novo, não do arquivo anterior.
+        let p6 = patch(
+            editor,
+            &slug,
+            JSON_CT,
+            br##"{"type":"file","content":"# Ola\n\nversao tres"}"##,
+        );
+        assert_eq!(
+            p6.status,
+            200,
+            "{rotulo} tipo file+conteúdo: {}",
+            p6.texto()
+        );
+        assert!(
+            assado(&slug).contains("versao tres"),
+            "{rotulo}: doc que virou file assa o novo"
+        );
+        let p7 = patch(
+            editor,
+            &slug,
+            JSON_CT,
+            br##"{"type":"doc","content":"# Ola\n\nversao quatro"}"##,
+        );
+        assert_eq!(p7.status, 200, "{rotulo} tipo doc+conteúdo: {}", p7.texto());
+        assert!(
+            assado(&slug).contains("versao quatro"),
+            "{rotulo}: file que virou doc assa o novo"
+        );
+        let del = pedido(rs, "DELETE", &format!("/api/items/{slug}"), mestre, b"");
+        assert_eq!(del.status, 200, "{rotulo} delete final");
+    }
+
+    // ---------- tema em gist preserva o `data` ----------
+    // O `data` do gist guarda os arquivos; trocar o tema só pode
+    // acrescentar a chave `theme`, nunca zerar o resto.
+    for (criador, editor, rotulo) in [(php, rs, "gist tema rs"), (rs, php, "gist tema php")] {
+        let g = pedido(
+            criador,
+            "POST",
+            "/api/gist",
+            &[(&ak, &av), JSON_CT],
+            br#"{"files":{"a.txt":"conteudo do gist"}}"#,
+        );
+        assert_eq!(g.status, 200, "{rotulo} cria: {}", g.texto());
+        let slug_g = {
+            // A resposta do gist vem em JSON identado (`"slug": "x"`).
+            let t = g.texto();
+            let pos = t.find("\"slug\"").expect("slug no gist");
+            let resto = &t[pos + 6..];
+            let ini = resto.find('"').expect("abre slug") + 1;
+            let fim = resto[ini..].find('"').expect("fecha slug") + ini;
+            resto[ini..fim].to_string()
+        };
+        let e = patch(editor, &slug_g, JSON_CT, br#"{"theme":"acad"}"#);
+        assert_eq!(e.status, 200, "{rotulo} patch: {}", e.texto());
+        let leitura = patch(editor, &slug_g, JSON_CT, b"{}");
+        assert!(
+            leitura.texto().contains("a.txt"),
+            "{rotulo}: files no data: {}",
+            leitura.texto()
+        );
+        assert!(leitura.texto().contains("acad"), "{rotulo}: tema no data");
+        let del = pedido(rs, "DELETE", &format!("/api/items/{slug_g}"), mestre, b"");
+        assert_eq!(del.status, 200, "{rotulo} delete");
+    }
+
+    // ---------- items/stats com filtros ----------
+    let up = sobe_upload(
+        php,
+        "ficha-da-chefa",
+        &[("customName", "da-chefa.txt")],
+        ("da-chefa.txt", b"da chefa\n"),
+    );
+    assert_eq!(up.status, 200, "upload chefa: {}", up.texto());
+    let up = sobe_upload(
+        php,
+        FICHA,
+        &[("customName", "do-mestre.txt")],
+        ("do-mestre.txt", b"do mestre\n"),
+    );
+    assert_eq!(up.status, 200, "upload mestre: {}", up.texto());
+    let chefa: &[(&str, &str)] = &[("Authorization", "Bearer ficha-da-chefa")];
+    // Stats da chefa (admin na tabela): globais, como os do mestre.
+    let p = pedido(php, "GET", "/api/stats", chefa, b"");
+    let r = pedido(rs, "GET", "/api/stats", chefa, b"");
+    iguais(&p, &r, "stats chefa admin");
+    let pm = pedido(php, "GET", "/api/stats", mestre, b"");
+    assert_eq!(p.texto(), pm.texto(), "stats chefa == mestre");
+    // items como admin com user_id vazio e preenchido.
+    let p = pedido(php, "GET", "/api/items?user_id=", mestre, b"");
+    let r = pedido(rs, "GET", "/api/items?user_id=", mestre, b"");
+    iguais(&p, &r, "items user_id vazio");
+    let p = pedido(
+        php,
+        "GET",
+        &format!("/api/items?user_id={id_chefa}"),
+        mestre,
+        b"",
+    );
+    let r = pedido(
+        rs,
+        "GET",
+        &format!("/api/items?user_id={id_chefa}"),
+        mestre,
+        b"",
+    );
+    iguais(&p, &r, "items user_id chefa");
+    assert!(
+        p.texto().contains("\"total\":1"),
+        "items chefa: {}",
+        p.texto()
+    );
+    // items da chefa: só os dela.
+    let p = pedido(php, "GET", "/api/items", chefa, b"");
+    let r = pedido(rs, "GET", "/api/items", chefa, b"");
+    iguais(&p, &r, "items chefa");
+    // Filtros de data e tipo na listagem.
+    for qs in [
+        "date_from=2020-01-01&date_to=2030-01-01",
+        "from=2020-01-01&to=2030-01-01",
+        "date_from=banana",
+        "type=file",
+        "type=doc",
+        "limit=0",
+        "limit=999",
+        "offset=-1",
+    ] {
+        let p = pedido(php, "GET", &format!("/api/items?{qs}"), mestre, b"");
+        let r = pedido(rs, "GET", &format!("/api/items?{qs}"), mestre, b"");
+        iguais(&p, &r, "items qs");
+    }
+
+    // ---------- git: 501 honesto do RS ----------
+    let r = pedido(rs, "POST", "/api/git", mestre, b"");
+    assert_eq!(r.status, 501, "git rs: {}", r.texto());
+    assert_eq!(
+        r.texto(),
+        "501 Not Implemented: rota ainda não portada para o server-rs.\n"
+    );
+
+    // ---------- exclusão em massa ----------
+    // search "0" é termo de busca no PHP (só "" não filtra):
+    // nenhum item tem "0" no nome, nada é apagado.
+    let p = pedido(
+        php,
+        "POST",
+        "/api/items/bulk-delete",
+        &[(&ak, &av), JSON_CT],
+        br#"{"search":"0"}"#,
+    );
+    assert_eq!(p.status, 200, "bulk php: {}", p.texto());
+    assert!(
+        p.texto().contains("\"count\":0"),
+        "bulk 0 php: {}",
+        p.texto()
+    );
+    let r = pedido(
+        rs,
+        "POST",
+        "/api/items/bulk-delete",
+        &[(&ak, &av), JSON_CT],
+        br#"{"search":"0"}"#,
+    );
+    assert_eq!(r.status, 200, "bulk rs: {}", r.texto());
+    assert!(
+        r.texto().contains("\"count\":0"),
+        "bulk 0 rs: {}",
+        r.texto()
+    );
+    let restantes = pedido(rs, "GET", "/api/items", mestre, b"");
+    assert!(
+        restantes.texto().contains("\"total\":3"),
+        "bulk 0 não apaga: {}",
+        restantes.texto()
+    );
+    // O alias de data entra quando o principal vem vazio.
+    let p = pedido(
+        php,
+        "POST",
+        "/api/items/bulk-delete",
+        &[(&ak, &av), JSON_CT],
+        br#"{"date_from":"","from":"2020-01-01","date_to":"","to":"2030-01-01"}"#,
+    );
+    assert_eq!(p.status, 200, "bulk alias php: {}", p.texto());
+    assert!(
+        p.texto().contains("\"count\":3"),
+        "bulk alias php: {}",
+        p.texto()
+    );
+    let restantes = pedido(rs, "GET", "/api/items", mestre, b"");
+    assert!(
+        restantes.texto().contains("\"total\":0"),
+        "bulk alias apagou: {}",
+        restantes.texto()
+    );
+    // Alias com faixa futura: o filtro vale e nada é apagado.
+    let up = sobe_upload(
+        php,
+        FICHA,
+        &[("customName", "fica-zero.txt")],
+        ("fica-zero.txt", b"zero\n"),
+    );
+    assert_eq!(up.status, 200);
+    let p = pedido(
+        php,
+        "POST",
+        "/api/items/bulk-delete",
+        &[(&ak, &av), JSON_CT],
+        br#"{"date_from":"","from":"2031-01-01","date_to":"","to":"2032-01-01"}"#,
+    );
+    assert_eq!(p.status, 200, "bulk futuro php: {}", p.texto());
+    assert!(
+        p.texto().contains("\"count\":0"),
+        "bulk futuro php: {}",
+        p.texto()
+    );
+    let r = pedido(
+        rs,
+        "POST",
+        "/api/items/bulk-delete",
+        &[(&ak, &av), JSON_CT],
+        br#"{"date_from":"","from":"2031-01-01","date_to":"","to":"2032-01-01"}"#,
+    );
+    assert_eq!(r.status, 200, "bulk futuro rs: {}", r.texto());
+    assert!(
+        r.texto().contains("\"count\":0"),
+        "bulk futuro rs: {}",
+        r.texto()
+    );
+    let del = pedido(
+        rs,
+        "POST",
+        "/api/items/bulk-delete",
+        &[(&ak, &av), JSON_CT],
+        br#"{"search":"zero"}"#,
+    );
+    assert!(
+        del.texto().contains("\"count\":1"),
+        "limpa o fica-zero: {}",
+        del.texto()
+    );
+    // Recria dois e apaga um subconjunto pelo search.
+    let up = sobe_upload(
+        php,
+        FICHA,
+        &[("customName", "fica-um.txt")],
+        ("fica-um.txt", b"um\n"),
+    );
+    assert_eq!(up.status, 200);
+    let up = sobe_upload(
+        php,
+        FICHA,
+        &[("customName", "fica-dois.txt")],
+        ("fica-dois.txt", b"dois\n"),
+    );
+    assert_eq!(up.status, 200);
+    let r = pedido(
+        rs,
+        "POST",
+        "/api/items/bulk-delete",
+        &[(&ak, &av), JSON_CT],
+        br#"{"search":"dois"}"#,
+    );
+    assert_eq!(r.status, 200, "bulk rs: {}", r.texto());
+    assert!(
+        r.texto().contains("\"count\":1"),
+        "bulk rs count: {}",
+        r.texto()
+    );
+    let restantes = pedido(php, "GET", "/api/items", mestre, b"");
+    assert!(
+        restantes.texto().contains("\"total\":1"),
+        "bulk seletivo: {}",
+        restantes.texto()
+    );
+    // Membro não apaga em massa.
+    let p = pedido(
+        php,
+        "POST",
+        "/api/items/bulk-delete",
+        chefa,
+        br#"{"search":"um"}"#,
+    );
+    let r = pedido(
+        rs,
+        "POST",
+        "/api/items/bulk-delete",
+        chefa,
+        br#"{"search":"um"}"#,
+    );
+    // A chefa é admin: quem não pode é uma member — a outra.
+    let _ = (p, r);
+    let outra: &[(&str, &str)] = &[("Authorization", "Bearer ficha-da-outra")];
+    let p = pedido(
+        php,
+        "POST",
+        "/api/items/bulk-delete",
+        outra,
+        br#"{"search":"um"}"#,
+    );
+    let r = pedido(
+        rs,
+        "POST",
+        "/api/items/bulk-delete",
+        outra,
+        br#"{"search":"um"}"#,
+    );
+    iguais(&p, &r, "bulk member 403");
+    assert_eq!(p.status, 403);
+}
+
+/// Multipart de um arquivo só, para os casos da ph7.
+fn multipart_ph7(campos: &[(&str, &str)], bytes: &[u8]) -> (String, Vec<u8>) {
+    let b = "----fuxicoparidadeph7";
+    let mut out = Vec::new();
+    for (nome, valor) in campos {
+        out.extend_from_slice(
+            format!("--{b}\r\nContent-Disposition: form-data; name=\"{nome}\"\r\n\r\n{valor}\r\n")
+                .as_bytes(),
+        );
+    }
+    out.extend_from_slice(
+        format!("--{b}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"arq.txt\"\r\nContent-Type: application/octet-stream\r\n\r\n").as_bytes(),
+    );
+    out.extend_from_slice(bytes);
+    out.extend_from_slice(b"\r\n");
+    out.extend_from_slice(format!("--{b}--\r\n").as_bytes());
+    (format!("multipart/form-data; boundary={b}"), out)
+}
+
+/// Casos dirigidos da rodada final da ph7 do #79 (lib.rs): a página
+/// de planilha compartilhada do Mocambo (válida, teto de tamanho,
+/// 404/410 da origem), o botão zine de share `.markdown`, a queima
+/// de URL e de gist por `max_downloads`, o DELETE com token errado
+/// e o gist anônimo em modo público.
+#[test]
+fn paridade_share_pagina_e_casos_ph7() {
+    if !php_disponivel() {
+        eprintln!("php ausente no PATH: teste de paridade ignorado");
+        return;
+    }
+    let stub = sobe_stub_mocambo();
+    let base_stub = format!("http://127.0.0.1:{stub}");
+    let planilha_bin = std::env::var("JOAJU_PLANILHAS_BIN").unwrap_or_else(|_| {
+        PathBuf::from(std::env::var("HOME").unwrap_or_default())
+            .join("workspace/e2e-real-tools/joaju-planilhas")
+            .to_str()
+            .unwrap()
+            .to_string()
+    });
+    let par = sobe_par(
+        "ph7",
+        &[
+            ("FUXICO_MOCAMBO_SECRET", SEGREDO_MOCAMBO),
+            ("FUXICO_MOCAMBO_STREAM_BASE_URL", &base_stub),
+            ("FUXICO_PLANILHA_BIN", &planilha_bin),
+        ],
+    );
+    let (php, rs) = (par.php, par.rs);
+    let auth = ("Authorization", "Bearer ficha-paridade78");
+    let val: &[(&str, &str)] = &[("X-Mocambo-Validation-Token", SEGREDO_MOCAMBO), JSON_CT];
+    let nav: &[(&str, &str)] = &[
+        ("User-Agent", "Mozilla/5.0 (X11; Linux x86_64)"),
+        ("Accept", "text/html,application/xhtml+xml"),
+    ];
+    let share_xlsx = |porta: u16, token: &str, slug: &str, size: usize| -> Resp {
+        let corpo = format!(
+            "{{\"mocambo_token\":\"{token}\",\"mocambo_stream_url\":\"{base_stub}/api/internal/stream/{token}\",\"file_name\":\"planilha.xlsx\",\"file_size\":{size},\"slug\":\"{slug}\"}}"
+        );
+        pedido(porta, "POST", "/api/mocambo/share", val, corpo.as_bytes())
+    };
+
+    // Página de planilha válida: o fragmento renderiza nos dois.
+    let tam = xlsx_do_stub().len();
+    for (cria, ve, slug) in [(php, rs, "pgphp"), (rs, php, "pgrs")] {
+        let c = share_xlsx(cria, TOK_XLSX, slug, tam);
+        assert_eq!(c.status, 201, "share xlsx {slug}: {}", c.texto());
+        for porta in [cria, ve] {
+            let pagina = pedido(porta, "GET", &format!("/{slug}"), nav, b"");
+            assert_eq!(pagina.status, 200, "página {slug}");
+            assert!(
+                pagina.texto().contains("CELULA-MARCA-STUB"),
+                "página {slug} traz o fragmento: {}",
+                pagina.texto()
+            );
+        }
+    }
+
+    // `file_size` declarado exatamente no teto: a página renderiza
+    // (a guarda é `>`, não `>=`).
+    let c = share_xlsx(rs, TOK_XLSX, "pgteto", 25 * 1024 * 1024);
+    assert_eq!(c.status, 201, "share teto: {}", c.texto());
+    let pagina = pedido(rs, "GET", "/pgteto", nav, b"");
+    assert!(
+        pagina.texto().contains("CELULA-MARCA-STUB"),
+        "teto exato renderiza"
+    );
+
+    // Corpo da origem exatamente no teto: idem.
+    let c = share_xlsx(rs, TOK_XLSXMAX, "pgcorpmax", 25 * 1024 * 1024);
+    assert_eq!(c.status, 201, "share corpo teto: {}", c.texto());
+    let pagina = pedido(rs, "GET", "/pgcorpmax", nav, b"");
+    assert!(
+        pagina.texto().contains("CELULA-MARCA-STUB"),
+        "corpo no teto exato renderiza: status {} corpo {:.200}",
+        pagina.status,
+        pagina.texto()
+    );
+
+    // Origem 404 e origem 410: a página responde 410 e o item some.
+    for (token, slug) in [(TOK_XLSX410, "pg410"), ("moca_tok_xlsx404", "pg404")] {
+        let c = share_xlsx(rs, token, slug, tam);
+        assert_eq!(c.status, 201, "share {slug}: {}", c.texto());
+        let pagina = pedido(rs, "GET", &format!("/{slug}"), nav, b"");
+        assert_eq!(pagina.status, 410, "página {slug}: {}", pagina.texto());
+    }
+
+    // Botão zine de share `.markdown` (extensão manda, mime é texto).
+    let corpo = format!(
+        "{{\"mocambo_token\":\"{TOK_BOM}\",\"mocambo_stream_url\":\"{base_stub}/api/internal/stream/{TOK_BOM}\",\"file_name\":\"notas.markdown\",\"file_size\":19,\"slug\":\"zinemd\"}}"
+    );
+    let c = pedido(rs, "POST", "/api/mocambo/share", val, corpo.as_bytes());
+    assert_eq!(c.status, 201, "share markdown: {}", c.texto());
+    let pagina = pedido(rs, "GET", "/zinemd", nav, b"");
+    assert_eq!(pagina.status, 200);
+    assert!(
+        pagina.texto().contains("Ler como Zine"),
+        "botão zine do share markdown: {}",
+        pagina.texto()
+    );
+
+    // DELETE por outra usuária autenticada: o item tem dona, mas
+    // quem pede não é ela — 401 nos dois e o item fica (a guarda de
+    // dona compara os DOIS ids, não basta o item ter dona).
+    for (nome, ficha) in [("maria7", "ficha-da-maria7"), ("outra7", "ficha-da-outra7")] {
+        let corpo = format!("{{\"username\":\"{nome}\",\"token\":\"{ficha}\"}}");
+        let r = pedido(
+            php,
+            "POST",
+            "/api/users",
+            &[auth, JSON_CT],
+            corpo.as_bytes(),
+        );
+        assert_eq!(r.status, 201, "cria {nome}: {}", r.texto());
+    }
+    let maria: &[(&str, &str)] = &[("Authorization", "Bearer ficha-da-maria7")];
+    let outra: &[(&str, &str)] = &[("Authorization", "Bearer ficha-da-outra7")];
+    for porta in [php, rs] {
+        let (ct, corpo) = multipart_ph7(&[("customName", "da-maria.txt")], b"arquivo da maria");
+        let up = pedido(
+            porta,
+            "POST",
+            "/",
+            &[maria[0], ("Content-Type", ct.as_str())],
+            &corpo,
+        );
+        assert_eq!(up.status, 200, "upload da maria: {}", up.texto());
+        let d = pedido(porta, "DELETE", "/da-maria", outra, b"");
+        assert_eq!(d.status, 401, "DELETE por outra: {}", d.texto());
+        let g = pedido(porta, "GET", "/da-maria", &[CURL], b"");
+        assert_eq!(g.status, 200, "item da maria fica");
+        // Limpa para o outro servidor não colidir no slug.
+        let d = pedido(porta, "DELETE", "/da-maria", maria, b"");
+        assert_eq!(d.status, 200, "dona apaga: {}", d.texto());
+    }
+
+    // DELETE com token errado: 401 nos dois e o item fica.
+    let form_ct: &[(&str, &str)] = &[
+        ("Authorization", "Bearer ficha-paridade78"),
+        ("Content-Type", "application/x-www-form-urlencoded"),
+    ];
+    let encurta = |porta: u16| -> String {
+        let r = pedido(
+            porta,
+            "POST",
+            "/",
+            form_ct,
+            b"shorten=https%3A%2F%2Fexemplo.com%2Fpagina",
+        );
+        assert_eq!(r.status, 200, "encurta: {}", r.texto());
+        let url = r.texto().trim().to_string();
+        url.rsplit('/').next().unwrap_or("").to_string()
+    };
+    for porta in [php, rs] {
+        let slug = encurta(porta);
+        let d = pedido(
+            porta,
+            "DELETE",
+            &format!("/{slug}"),
+            &[("Authorization", "Bearer token-errado")],
+            b"",
+        );
+        assert_eq!(d.status, 401, "DELETE token errado: {}", d.texto());
+        let g = pedido(porta, "GET", &format!("/{slug}"), &[CURL], b"");
+        assert_eq!(g.status, 302, "item fica após DELETE errado");
+    }
+
+    // Queima de URL com max_downloads=1: o primeiro GET redireciona
+    // e queima; o segundo é 404.
+    for porta in [php, rs] {
+        let slug = encurta(porta);
+        let p = pedido(
+            porta,
+            "PATCH",
+            &format!("/api/items/{slug}"),
+            &[auth, JSON_CT],
+            br#"{"max_downloads":1}"#,
+        );
+        assert_eq!(p.status, 200, "patch url: {}", p.texto());
+        let g1 = pedido(porta, "GET", &format!("/{slug}"), &[CURL], b"");
+        assert_eq!(g1.status, 302, "primeiro GET da URL");
+        let g2 = pedido(porta, "GET", &format!("/{slug}"), &[CURL], b"");
+        assert_eq!(g2.status, 404, "URL queimada: {}", g2.texto());
+    }
+
+    // Queima de doc com max_downloads=1: a queima apaga antes de
+    // servir, então o primeiro GET já responde o 404 do stream
+    // (quirk do PHP); sem queima, a página serviria 200. Só no RS:
+    // o PHP deste par roda sem `display_errors=0` e o warning do
+    // arquivo apagado vaza pro corpo — artefato do servidor de
+    // desenvolvimento, já provado na suíte do gist/doc.
+    {
+        let porta = rs;
+        let (ct, corpo) = multipart_ph7(
+            &[("customName", "queimadoc.md"), ("doc", "1")],
+            b"# Doc queima\n\nconteudo",
+        );
+        let up = pedido(
+            porta,
+            "POST",
+            "/",
+            &[auth, ("Content-Type", ct.as_str())],
+            &corpo,
+        );
+        assert_eq!(up.status, 200, "upload doc queima: {}", up.texto());
+        let p = pedido(
+            porta,
+            "PATCH",
+            "/api/items/queimadoc",
+            &[auth, JSON_CT],
+            br#"{"max_downloads":1}"#,
+        );
+        assert_eq!(p.status, 200, "patch doc: {}", p.texto());
+        let g1 = pedido(porta, "GET", "/queimadoc", nav, b"");
+        assert_eq!(g1.status, 404, "doc queimado no 1o GET: {}", g1.texto());
+    }
+
+    // Queima de gist com max_downloads=1: o primeiro bruto já sai
+    // vazio (a queima apaga antes de servir) e o item some.
+    for porta in [php, rs] {
+        let c = pedido(
+            porta,
+            "POST",
+            "/api/gist",
+            &[auth, JSON_CT],
+            br#"{"files":{"a.txt":"conteudo-gist-queima"}}"#,
+        );
+        assert_eq!(c.status, 200, "cria gist: {}", c.texto());
+        let texto = c.texto();
+        let slug = texto
+            .split("\"slug\":")
+            .nth(1)
+            .and_then(|s| s.split('"').nth(1))
+            .unwrap_or("")
+            .to_string();
+        assert!(!slug.is_empty(), "slug do gist: {texto}");
+        let p = pedido(
+            porta,
+            "PATCH",
+            &format!("/api/items/{slug}"),
+            &[auth, JSON_CT],
+            br#"{"max_downloads":1}"#,
+        );
+        assert_eq!(p.status, 200, "patch gist: {}", p.texto());
+        let g1 = pedido(porta, "GET", &format!("/{slug}?raw=1"), &[CURL], b"");
+        assert_eq!(g1.status, 200, "bruto do gist");
+        assert!(
+            !g1.texto().contains("conteudo-gist-queima"),
+            "gist queimado serve vazio: {}",
+            g1.texto()
+        );
+        let g2 = pedido(porta, "GET", &format!("/{slug}"), &[CURL], b"");
+        assert_eq!(g2.status, 404, "gist queimado some: {}", g2.texto());
+    }
+}
+
+/// Gist anônimo em modo público: o portão do handler deixa criar
+/// sem ficha (o 401 dele é só pro modo privado sem autenticação,
+/// que o despacho já barra antes).
+#[test]
+fn paridade_gist_publico_anonimo_ph7() {
+    if !php_disponivel() {
+        eprintln!("php ausente no PATH: teste de paridade ignorado");
+        return;
+    }
+    let par = sobe_par("pub7", &[("FUXICO_PUBLIC_MODE", "1")]);
+    for porta in [par.php, par.rs] {
+        let c = pedido(
+            porta,
+            "POST",
+            "/api/gist",
+            &[JSON_CT],
+            br#"{"files":{"a.txt":"gist publico"}}"#,
+        );
+        assert_eq!(c.status, 200, "gist público anônimo: {}", c.texto());
+    }
 }

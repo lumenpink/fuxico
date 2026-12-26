@@ -1069,6 +1069,10 @@ enum ModoJoaju {
     Sucesso,
     Falha,
     Lixo,
+    /// 200 com exatamente 100 bytes começando com `%PDF-`.
+    CurtoPdf,
+    /// 200 com 200 bytes sem o prefixo `%PDF-`.
+    GrandeLixo,
 }
 
 /// Os pedidos gravados pelo dublê: (caminho, content-type, corpo).
@@ -1148,6 +1152,12 @@ fn sobe_duble() -> (u16, DubleJoaju) {
                 ModoJoaju::Sucesso => ("200 OK", PDF_FALSO.to_vec()),
                 ModoJoaju::Falha => ("500 Internal Server Error", b"erro do joaju".to_vec()),
                 ModoJoaju::Lixo => ("200 OK", b"isto nao e um pdf".to_vec()),
+                ModoJoaju::CurtoPdf => {
+                    let mut corpo = b"%PDF-".to_vec();
+                    corpo.resize(100, b'x');
+                    ("200 OK", corpo)
+                }
+                ModoJoaju::GrandeLixo => ("200 OK", vec![b'x'; 200]),
             };
             let resp = format!(
                 "HTTP/1.1 {status}\r\nContent-Type: application/pdf\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
@@ -2022,4 +2032,545 @@ fn api_de_gist_bate_com_o_php() {
         e_rs.body, e_php.body,
         "embed.js de file: corpo igual ao do PHP"
     );
+}
+
+/// Cache do PDF (rodada 4 da ph7 do #79): descarte só nos gatilhos
+/// de rebake, validade por tamanho e mtimes (fonte e assets), e o
+/// corte de aceite da resposta do Joaju (>100 bytes e `%PDF-`).
+#[test]
+fn pdf_cache_validacao_e_descarte() {
+    if !php_disponivel() {
+        eprintln!("php ausente no PATH: teste de paridade ignorado");
+        return;
+    }
+    let (porta_duble, duble) = sobe_duble();
+    let url_joaju = format!("http://127.0.0.1:{porta_duble}");
+    let dados = std::env::temp_dir().join(format!(
+        "fuxico-rs-paridade79-pdfcache-{}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&dados).unwrap();
+    let (php, rs, _guardas) = sobe_par_joaju(&dados, Some(&url_joaju));
+    let conta = || duble.pedidos.lock().unwrap().len();
+
+    let up = sobe_upload(
+        rs,
+        &[("customName", "cache.md"), ("doc", "1")],
+        Some(("file", "cache.md", b"# Cache\n\ncorpo\n")),
+        &[],
+    );
+    assert_eq!(up.status, 200, "upload doc: {}", up.texto());
+    let pdf1 = pedido(rs, "GET", "/cache/pdf", NAVEGADOR, b"");
+    assert_eq!(pdf1.status, 200, "pdf inicial: {}", pdf1.texto());
+    assert_eq!(conta(), 1, "compilou uma vez");
+    assert!(arquivo_existe(&dados, "cache.pdf"), "cache gravado");
+
+    // PATCH sem rebake não descarta o cache.
+    let p = patch_json(rs, "cache", "{\"max_downloads\":5}");
+    assert_eq!(p.status, 200, "patch comum: {}", p.texto());
+    assert!(
+        arquivo_existe(&dados, "cache.pdf"),
+        "patch comum mantém o cache"
+    );
+    let p = patch_json(rs, "cache", "{\"rebake\":\"\"}");
+    assert_eq!(p.status, 200, "patch rebake vazio: {}", p.texto());
+    assert!(
+        arquivo_existe(&dados, "cache.pdf"),
+        "rebake vazio mantém o cache"
+    );
+    // Troca de tema é gatilho de rebake: descarta.
+    let p = patch_json(rs, "cache", "{\"theme\":\"acad\"}");
+    assert_eq!(p.status, 200, "patch tema: {}", p.texto());
+    assert!(
+        !arquivo_existe(&dados, "cache.pdf"),
+        "tema descarta o cache"
+    );
+    let pdf2 = pedido(rs, "GET", "/cache/pdf", NAVEGADOR, b"");
+    assert_eq!(pdf2.status, 200, "pdf recompilado");
+    assert_eq!(conta(), 2, "recompilou após o descarte");
+
+    // Cache de tamanho zero não vale: recompila.
+    std::fs::write(dados.join("files").join("cache.pdf"), b"").unwrap();
+    let pdf3 = pedido(rs, "GET", "/cache/pdf", NAVEGADOR, b"");
+    assert_eq!(pdf3.status, 200, "pdf após zerar: {}", pdf3.texto());
+    assert_eq!(pdf3.body, PDF_FALSO, "corpo recompilado");
+    assert_eq!(conta(), 3, "cache zero recompila");
+
+    // Asset mais novo que o PDF invalida; mais velho, não.
+    let dir_assets = dados.join("files").join("cache_assets");
+    std::fs::create_dir_all(&dir_assets).unwrap();
+    std::thread::sleep(Duration::from_millis(1200));
+    std::fs::write(dir_assets.join("a.txt"), b"asset v1").unwrap();
+    let pdf4 = pedido(rs, "GET", "/cache/pdf", NAVEGADOR, b"");
+    assert_eq!(pdf4.status, 200);
+    assert_eq!(conta(), 4, "asset novo recompila");
+    let pdf5 = pedido(rs, "GET", "/cache/pdf", NAVEGADOR, b"");
+    assert_eq!(pdf5.status, 200);
+    assert_eq!(conta(), 4, "asset velho não recompila");
+    std::thread::sleep(Duration::from_millis(1200));
+    std::fs::write(dir_assets.join("a.txt"), b"asset v2").unwrap();
+    let pdf6 = pedido(php, "GET", "/cache/pdf", NAVEGADOR, b"");
+    assert_eq!(pdf6.status, 200);
+    assert_eq!(conta(), 5, "asset renovado recompila (via PHP)");
+
+    // O corte de aceite do Joaju: 100 bytes exatos ou lixo grande
+    // não viram PDF (502 e nenhum cache).
+    for (modo, rotulo) in [
+        (ModoJoaju::CurtoPdf, "100 bytes com prefixo"),
+        (ModoJoaju::GrandeLixo, "200 bytes sem prefixo"),
+    ] {
+        *duble.modo.lock().unwrap() = modo;
+        let slug = format!("corte{}", rotulo.len());
+        let up = sobe_upload(
+            rs,
+            &[("customName", &format!("{slug}.md")), ("doc", "1")],
+            Some(("file", "corte.md", b"# Corte\n")),
+            &[],
+        );
+        assert_eq!(up.status, 200, "{rotulo} upload: {}", up.texto());
+        let r = pedido(rs, "GET", &format!("/{slug}/pdf"), NAVEGADOR, b"");
+        assert_eq!(r.status, 502, "{rotulo} rs: {}", r.texto());
+        let p = pedido(php, "GET", &format!("/{slug}/pdf"), NAVEGADOR, b"");
+        assert_eq!(p.status, 502, "{rotulo} php: {}", p.texto());
+        assert!(
+            !arquivo_existe(&dados, &format!("{slug}.pdf")),
+            "{rotulo}: nada vira cache"
+        );
+    }
+    *duble.modo.lock().unwrap() = ModoJoaju::Sucesso;
+}
+
+/// Variantes da API de gist (rodada 4 da ph7 do #79): files como
+/// array (strings e objetos), valores-objeto no mapa, título por
+/// description, tema, e o gist multipart com parte `files` (sem
+/// colchetes) e com o campo `file` único.
+#[test]
+fn api_gist_variantes() {
+    if !php_disponivel() {
+        eprintln!("php ausente no PATH: teste de paridade ignorado");
+        return;
+    }
+    let dados = std::env::temp_dir().join(format!(
+        "fuxico-rs-paridade79-gistvar-{}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&dados).unwrap();
+    let (php, rs, _guardas) = sobe_par(&dados);
+    let json: &[(&str, &str)] = &[AUTH, ("Content-Type", "application/json")];
+
+    // Criação gêmea: um servidor cria, o outro lê a página; depois
+    // inverte. Devolve os slugs criados.
+    let cria = |porta: u16, corpo: &[u8]| pedido(porta, "POST", "/api/gist", json, corpo);
+    let slug_de = |resp: &Resp| -> String {
+        let t = resp.texto();
+        let pos = t.find("\"slug\"").expect("slug na resposta");
+        let resto = &t[pos + 6..];
+        let ini = resto.find('"').expect("abre") + 1;
+        let fim = resto[ini..].find('"').expect("fecha") + ini;
+        resto[ini..fim].to_string()
+    };
+
+    // Divergência declarada (família do footnote `[^1]` da rodada
+    // 2): com `files` em ARRAY JSON — ou chave numérica no mapa —
+    // as chaves viram inteiros no PHP e o `ltrim()` do
+    // `storeGistFiles` morre com TypeError sob `strict_types`
+    // (500 de corpo vazio, diretório do gist criado, nenhum item).
+    // O porte aceita e nomeia "0", "1", ... — conferido só no RS.
+    for corpo in [
+        br#"{"files":["conteudo um","conteudo dois"]}"#.as_slice(),
+        br#"{"files":[{"content":"alfa"},{"content":"beta"}]}"#.as_slice(),
+        br#"{"files":{"0":"x"}}"#.as_slice(),
+    ] {
+        let r = cria(rs, corpo);
+        assert_eq!(r.status, 200, "array/numerico rs: {}", r.texto());
+        let sr = slug_de(&r);
+        let pagina = pedido(rs, "GET", &format!("/{sr}"), NAVEGADOR, b"");
+        assert_eq!(pagina.status, 200, "página do gist de array");
+        let p = cria(php, corpo);
+        assert_eq!(
+            p.status,
+            500,
+            "php morre nas chaves inteiras: {}",
+            p.texto()
+        );
+        assert!(p.body.is_empty(), "500 do php é vazio");
+    }
+
+    for (corpo, rotulo) in [
+        (
+            br#"{"files":{"a.txt":{"content":"aninhado"}}}"#.as_slice(),
+            "files mapa de objetos",
+        ),
+        (
+            br#"{"files":{"a.txt":"x"},"description":"Titulo Desc"}"#.as_slice(),
+            "título por description",
+        ),
+        (
+            br#"{"files":{"a.txt":"x"},"title":"Titulo Um","description":"Desc Dois"}"#.as_slice(),
+            "título vence description",
+        ),
+        (
+            br#"{"files":{"a.txt":"x"},"theme":"acad"}"#.as_slice(),
+            "tema acad na api",
+        ),
+        (
+            br#"{"files":{"a.txt":"x"},"expiration":"never"}"#.as_slice(),
+            "expiration alias",
+        ),
+    ] {
+        let p = cria(php, corpo);
+        let r = cria(rs, corpo);
+        assert_eq!(p.status, 200, "{rotulo} php: {}", p.texto());
+        assert_eq!(r.status, 200, "{rotulo} rs: {}", r.texto());
+        let sp = slug_de(&p);
+        let sr = slug_de(&r);
+        // As páginas assadas dos gêmeos batem (normalizando o slug).
+        let pag_p = pedido(php, "GET", &format!("/{sp}"), NAVEGADOR, b"");
+        let pag_r = pedido(rs, "GET", &format!("/{sr}"), NAVEGADOR, b"");
+        assert_eq!(pag_p.status, 200, "{rotulo} página php");
+        assert_eq!(pag_r.status, 200, "{rotulo} página rs");
+        assert_eq!(
+            pag_p.texto().replace(&sp, "SLUG"),
+            pag_r.texto().replace(&sr, "SLUG"),
+            "{rotulo}: páginas dos gêmeos"
+        );
+        // O bruto também bate.
+        let b_p = pedido(php, "GET", &format!("/{sp}?raw=1"), &[CURL], b"");
+        let b_r = pedido(rs, "GET", &format!("/{sr}?raw=1"), &[CURL], b"");
+        assert_eq!(b_p.body, b_r.body, "{rotulo}: bruto");
+    }
+
+    // files inválidos: string solta e número.
+    for corpo in [
+        br#"{"files":"texto"}"#.as_slice(),
+        br#"{"files":42}"#.as_slice(),
+        br#"{"files":null}"#.as_slice(),
+    ] {
+        let p = cria(php, corpo);
+        let r = cria(rs, corpo);
+        assert_eq!(p.status, r.status, "files inválido: status");
+        assert_eq!(p.status, 400, "files inválido: {}", p.texto());
+        assert_eq!(p.body, r.body, "files inválido: corpo");
+    }
+
+    // Multipart na API: parte `files` (sem colchetes) e `file` único.
+    let b = "----fuxicogistvar";
+    let monta = |partes: &[(&str, Option<&str>, &[u8])]| -> Vec<u8> {
+        let mut out = Vec::new();
+        for (nome, arquivo, bytes) in partes {
+            match arquivo {
+                Some(f) => out.extend_from_slice(
+                    format!("--{b}\r\nContent-Disposition: form-data; name=\"{nome}\"; filename=\"{f}\"\r\nContent-Type: application/octet-stream\r\n\r\n").as_bytes(),
+                ),
+                None => out.extend_from_slice(
+                    format!("--{b}\r\nContent-Disposition: form-data; name=\"{nome}\"\r\n\r\n").as_bytes(),
+                ),
+            }
+            out.extend_from_slice(bytes);
+            out.extend_from_slice(b"\r\n");
+        }
+        out.extend_from_slice(format!("--{b}--\r\n").as_bytes());
+        out
+    };
+    let mp: &[(&str, &str)] = &[
+        AUTH,
+        (
+            "Content-Type",
+            "multipart/form-data; boundary=----fuxicogistvar",
+        ),
+    ];
+    // Parte `files` sem colchetes: o PHP não a coleta (o
+    // `$_FILES['files']` dela não é array) — 400 nos dois.
+    let corpo = monta(&[("files", Some("solo.txt"), b"so um".as_slice())]);
+    let p = pedido(php, "POST", "/api/gist", mp, &corpo);
+    let r = pedido(rs, "POST", "/api/gist", mp, &corpo);
+    assert_eq!(p.status, 400, "files sem colchetes php: {}", p.texto());
+    assert_eq!(r.status, 400, "files sem colchetes rs: {}", r.texto());
+    assert_eq!(p.texto(), r.texto(), "erro do files sem colchetes");
+
+    for (partes, rotulo) in [
+        (
+            vec![("file", Some("unico.txt"), b"arquivo unico".as_slice())],
+            "campo file único",
+        ),
+        (
+            vec![
+                ("files[]", Some("a.txt"), b"primeiro".as_slice()),
+                ("files[]", Some("b.txt"), b"segundo".as_slice()),
+                ("theme", None, b"acad".as_slice()),
+            ],
+            "files[] com tema acad",
+        ),
+    ] {
+        let corpo = monta(&partes);
+        let p = pedido(php, "POST", "/api/gist", mp, &corpo);
+        let r = pedido(rs, "POST", "/api/gist", mp, &corpo);
+        assert_eq!(p.status, 200, "{rotulo} php: {}", p.texto());
+        assert_eq!(r.status, 200, "{rotulo} rs: {}", r.texto());
+    }
+
+    // Raw de gist por extensão: o mime segue o nome do arquivo.
+    let g = cria(rs, br##"{"files":{"a.json":"{}","b.html":"<p>x</p>","c.css":"a{}","d.md":"# t","e.txt":"oi"}}"##);
+    assert_eq!(g.status, 200, "gist mimes: {}", g.texto());
+    let sg = slug_de(&g);
+    for (nome, mime) in [
+        ("a.json", "application/json; charset=UTF-8"),
+        ("b.html", "text/html; charset=UTF-8"),
+        ("c.css", "text/css; charset=UTF-8"),
+        ("d.md", "text/markdown; charset=UTF-8"),
+        ("e.txt", "text/plain; charset=UTF-8"),
+    ] {
+        let p = pedido(php, "GET", &format!("/{sg}/raw/{nome}"), &[CURL], b"");
+        let r = pedido(rs, "GET", &format!("/{sg}/raw/{nome}"), &[CURL], b"");
+        assert_eq!(p.status, 200, "raw {nome} php");
+        assert_eq!(r.status, 200, "raw {nome} rs");
+        assert_eq!(r.header("content-type"), mime, "raw {nome}: mime rs");
+        assert_eq!(p.header("content-type"), mime, "raw {nome}: mime php");
+        assert_eq!(p.body, r.body, "raw {nome}: corpo");
+    }
+}
+
+/// O teto de payload do gist (upload e API) com
+/// `FUXICO_MAX_UPLOAD_SIZE` pequeno: no teto passa, um byte a mais
+/// é 413.
+#[test]
+fn gist_payload_no_teto() {
+    if !php_disponivel() {
+        eprintln!("php ausente no PATH: teste de paridade ignorado");
+        return;
+    }
+    let dados = std::env::temp_dir().join(format!(
+        "fuxico-rs-paridade79-gistteto-{}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&dados).unwrap();
+    // Par com o teto em 10 bytes.
+    let raiz = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..");
+    let server_php = raiz.join("server-php");
+    let dados_str = dados.to_str().unwrap().to_string();
+    let porta_php = porta_livre();
+    let _g1 = Guarda(
+        Command::new("php")
+            .args([
+                "-S",
+                &format!("127.0.0.1:{porta_php}"),
+                "-t",
+                server_php.to_str().unwrap(),
+                server_php.join("index.php").to_str().unwrap(),
+            ])
+            .env("FUXICO_DATA_DIR", &dados_str)
+            .env("FUXICO_AUTH_TOKENS", "ficha-paridade")
+            .env("FUXICO_MAX_UPLOAD_SIZE", "10")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("sobe o PHP"),
+    );
+    espera_pronto(porta_php, "PHP");
+    let porta_rs = porta_livre();
+    let _g2 = Guarda(
+        Command::new(env!("CARGO_BIN_EXE_fuxico-server-rs"))
+            .env("FUXICO_RS_ADDR", format!("127.0.0.1:{porta_rs}"))
+            .env("FUXICO_DATA_DIR", &dados_str)
+            .env("FUXICO_AUTH_TOKENS", "ficha-paridade")
+            .env("FUXICO_MAX_UPLOAD_SIZE", "10")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("sobe o server-rs"),
+    );
+    espera_pronto(porta_rs, "server-rs");
+    let json: &[(&str, &str)] = &[AUTH, ("Content-Type", "application/json")];
+    for (corpo, esperado, rotulo) in [
+        (
+            br#"{"files":{"a":"0123456789"}}"#.as_slice(),
+            200,
+            "api no teto",
+        ),
+        (
+            br#"{"files":{"a":"01234567890"}}"#.as_slice(),
+            413,
+            "api um a mais",
+        ),
+    ] {
+        let p = pedido(porta_php, "POST", "/api/gist", json, corpo);
+        let r = pedido(porta_rs, "POST", "/api/gist", json, corpo);
+        assert_eq!(p.status, esperado, "{rotulo} php: {}", p.texto());
+        assert_eq!(r.status, esperado, "{rotulo} rs: {}", r.texto());
+    }
+    // Upload multipart de gist com 10 e 11 bytes.
+    for (bytes, esperado, rotulo) in [
+        (b"0123456789".as_slice(), 200, "upload no teto"),
+        (b"01234567890".as_slice(), 413, "upload um a mais"),
+    ] {
+        let up_p = sobe_upload(
+            porta_php,
+            &[("type", "gist")],
+            Some(("files[]", "a.txt", bytes)),
+            &[],
+        );
+        assert_eq!(up_p.status, esperado, "{rotulo} php: {}", up_p.texto());
+        let up_r = sobe_upload(
+            porta_rs,
+            &[("type", "gist")],
+            Some(("files[]", "a.txt", bytes)),
+            &[],
+        );
+        assert_eq!(up_r.status, esperado, "{rotulo} rs: {}", up_r.texto());
+    }
+}
+
+/// Casos dirigidos da rodada final da ph7 do #79 (lib.rs): o tema
+/// `acad` do gist multipart, o `content` de valor-objeto na API de
+/// gist e o tema gravado no rebake — com a marca precisa do tema,
+/// a tag `<html ... data-theme="...">` (a página carrega os dois
+/// temas no CSS, então `contains("data-theme=...")` sozinho não
+/// distingue nada).
+#[test]
+fn gist_e_doc_casos_ph7_mutacao() {
+    if !php_disponivel() {
+        eprintln!("php ausente no PATH: teste de paridade ignorado");
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("fuxico-rs-paridade79-ph7-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let (php, rs, _g) = sobe_par(&dir);
+    let tema_da_pagina = |texto: &str| -> String {
+        let ini = texto.find("<html").expect("tag html");
+        let tag = &texto[ini..texto[ini..].find('>').map(|f| ini + f).unwrap_or(ini + 200)];
+        if tag.contains("data-theme=\"acad\"") {
+            "acad".into()
+        } else if tag.contains("data-theme=\"zine\"") {
+            "zine".into()
+        } else {
+            format!("sem tema na tag: {tag}")
+        }
+    };
+
+    // Gist multipart com theme=acad: a página nasce acad nos dois.
+    for (porta, slug) in [(php, "gistacadphp"), (rs, "gistacadrs")] {
+        let up = sobe_upload_multi(
+            porta,
+            &[("customName", slug), ("theme", "acad")],
+            &[("files[]", "a.txt", b"conteudo do gist acad")],
+            &[],
+        );
+        assert_eq!(up.status, 200, "gist acad: {}", up.texto());
+        let pagina = pedido(porta, "GET", &format!("/{slug}"), NAVEGADOR, b"");
+        assert_eq!(pagina.status, 200);
+        assert_eq!(
+            tema_da_pagina(&pagina.texto()),
+            "acad",
+            "página do gist multipart é acad"
+        );
+    }
+
+    // API JSON: valor-objeto em `files` entrega o `content` dele.
+    for porta in [php, rs] {
+        let c = pedido(
+            porta,
+            "POST",
+            "/api/gist",
+            &[AUTH, ("Content-Type", "application/json")],
+            br#"{"files":{"a.txt":{"content":"alfa-1445"}}}"#,
+        );
+        assert_eq!(c.status, 200, "gist content: {}", c.texto());
+        let texto = c.texto();
+        let slug = texto
+            .split("\"slug\":")
+            .nth(1)
+            .and_then(|s| s.split('"').nth(1))
+            .unwrap_or("")
+            .to_string();
+        assert!(!slug.is_empty(), "slug: {texto}");
+        let bruto = pedido(porta, "GET", &format!("/{slug}/raw/a.txt"), &[CURL], b"");
+        assert_eq!(bruto.status, 200);
+        assert_eq!(bruto.body, b"alfa-1445", "raw traz o content do objeto");
+    }
+
+    // API JSON com `files` em ARRAY de objetos: no RS o item "0"
+    // recebe o `content` do objeto (o outro braço do mesmo match);
+    // no PHP é a divergência declarada da família — `files` em
+    // array morre com TypeError sob strict_types (500 vazio).
+    let c = pedido(
+        php,
+        "POST",
+        "/api/gist",
+        &[AUTH, ("Content-Type", "application/json")],
+        br#"{"files":[{"content":"alfa-arr"}]}"#,
+    );
+    assert_eq!(c.status, 500, "php diverge no array: {}", c.texto());
+    assert!(c.body.is_empty(), "500 vazio do php");
+    let c = pedido(
+        rs,
+        "POST",
+        "/api/gist",
+        &[AUTH, ("Content-Type", "application/json")],
+        br#"{"files":[{"content":"alfa-arr"}]}"#,
+    );
+    assert_eq!(c.status, 200, "gist arr content: {}", c.texto());
+    let texto = c.texto();
+    let slug = texto
+        .split("\"slug\":")
+        .nth(1)
+        .and_then(|s| s.split('"').nth(1))
+        .unwrap_or("")
+        .to_string();
+    assert!(!slug.is_empty(), "slug: {texto}");
+    let bruto = pedido(rs, "GET", &format!("/{slug}/raw/0"), &[CURL], b"");
+    assert_eq!(bruto.status, 200);
+    assert_eq!(bruto.body, b"alfa-arr", "raw do item 0 traz o content");
+
+    // Rebake com created_at no passado (determinístico): grava um
+    // doc, volta o relógio do item no banco e apaga o assado — a
+    // página regenerada mostra a data ANTIGA, não a de agora.
+    let up = sobe_upload(
+        rs,
+        &[("customName", "docantigo.md"), ("doc", "1")],
+        Some(("file", "docantigo.md", b"# Doc antigo\n\nx".as_slice())),
+        &[],
+    );
+    assert_eq!(up.status, 200, "upload doc antigo: {}", up.texto());
+    let banco = dir.join("fuxico.sqlite");
+    let upd = std::process::Command::new("sqlite3")
+        .arg(&banco)
+        .arg("UPDATE items SET created_at = 1577934245 WHERE slug = 'docantigo'")
+        .output()
+        .expect("sqlite3 roda");
+    assert!(upd.status.success(), "update created_at");
+    std::fs::remove_file(dir.join("files/docantigo.html")).unwrap();
+    let pagina = pedido(rs, "GET", "/docantigo", NAVEGADOR, b"");
+    assert_eq!(pagina.status, 200);
+    assert!(
+        pagina.texto().contains("2020-01-02"),
+        "rebake usa o created_at gravado: {}",
+        &pagina.texto()[..pagina.texto().len().min(300)]
+    );
+
+    // Tema gravado no rebake, com a marca precisa: doc acad sem o
+    // assado em disco regenera acad nos dois.
+    for (porta, slug) in [(php, "rebacadphp"), (rs, "rebacadrs")] {
+        let up = sobe_upload(
+            porta,
+            &[
+                ("customName", &format!("{slug}.md")),
+                ("doc", "1"),
+                ("theme", "acad"),
+            ],
+            Some(("file", "meu-texto.md", MD_PROVA)),
+            &[],
+        );
+        assert_eq!(up.status, 200, "doc acad: {}", up.texto());
+        std::fs::remove_file(dir.join(format!("files/{slug}.html"))).unwrap();
+        let pagina = pedido(porta, "GET", &format!("/{slug}"), NAVEGADOR, b"");
+        assert_eq!(pagina.status, 200);
+        assert_eq!(
+            tema_da_pagina(&pagina.texto()),
+            "acad",
+            "rebake usa o tema gravado acad"
+        );
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
 }
