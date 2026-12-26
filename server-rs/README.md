@@ -353,9 +353,117 @@ serviço pela crate compartilhada:
   e a suíte de paridade inteira segue verde (a interface do PHP
   intacta).
 
+Da fatia 6 (#81, paridade Git HTTP smart protocol), o contrato é,
+sobre o mesmo banco e a mesma pasta de dados:
+
+- Repositórios bare em `<FUXICO_DATA_DIR>/repos/<slug>.git` (a
+  pasta `repos/` nasce protegida como as outras). Criar é
+  `git init --bare` + `symbolic-ref HEAD refs/heads/main` +
+  `config http.receivepack true` +
+  `config uploadpack.allowAnySHA1InWant true`; diretório
+  existente é sucesso sem tocar em nada (o
+  `GitBackend::initBareRepo` do PHP).
+- `POST /api/git` — atrás do portão global da API (o 401 JSON de
+  instância privada sem ficha) e da guarda de escopos do #91
+  (token de serviço pede `admin`; as fichas legadas seguem o
+  `handleGitApi` do PHP). Corpo JSON ou formulário: `name`
+  (senão `slug`); o slug é o `preg_replace('/[^\w\-]/', '-', $name)`
+  byte a byte, ou o `generateSlug()` quando o nome vem vazio;
+  slug vazio ou tomado é o 409
+  `{"error":"Slug already exists or is invalid"}`
+  (`application/json` puro); `token` do corpo ou 32 hex
+  aleatórios; `expires`/`expire` pelo `parseExpiration`.
+  Sucesso: 200 com o cabeçalho `x-token` e o JSON pretty (4
+  espaços, barras sem escape) `{success, slug, clone_url,
+  web_url, x_token, expires_at}`; o item nasce `type=git`,
+  `file_path=<slug>.git`, mime `application/x-git`, `size=0`,
+  `user_id` de quem chamou, e a página do repositório vazio é
+  assada em `files/<slug>.html`.
+- Protocolo smart HTTP: o despacho casa
+  `<slug>(.git)?/(info/refs|git-upload-pack|git-receive-pack)`
+  (slug de `[A-Za-z0-9_.-]`, preguiçoso como a regex do PHP)
+  **antes** da rota de item. As credenciais são as do
+  `getGitAuthCredentials`: Basic (base64 até o primeiro `:`) ou
+  Bearer (a senha é o corpo do cabeçalho); **o token é a senha,
+  ou o usuário quando a senha vem vazia**;
+  `auth = resolveAuth(token) ?? resolveAuth(cabeçalho cru)`.
+  `info/refs` ignora o método: `service=git-upload-pack` é aberto
+  (repo ausente: 404 `Repository not found`);
+  `service=git-receive-pack` pede dona (a usuária do item ou o
+  `x_token` dele) ou admin — sem isso, 401 com
+  `WWW-Authenticate: Basic realm="Fuxico Git"` e o corpo
+  `Authentication required`; serviço outro ou ausente é 400
+  `Invalid git service`. **Push-to-create**: `info/refs` de
+  receive-pack para slug sem item, com token e (em instância
+  privada) autenticação válida, cria repo e item com
+  `x_token = token apresentado` e assa a página vazia antes de
+  servir o anúncio; sem token, 401
+  `Authentication required to create repository`; em instância
+  privada sem autenticação, 401 `Unauthorized` sem
+  `WWW-Authenticate`. O anúncio é a pkt-line manual
+  `# service=<serviço>` + a saída de
+  `git <serviço> --stateless-rpc --advertise-refs <repo>`, com os
+  cabeçalhos de cache do PHP (`Cache-Control: no-cache,
+  no-store, max-age=0, must-revalidate`, `Pragma: no-cache`,
+  `Expires` em 1980).
+- `POST git-upload-pack`/`git-receive-pack`: o corpo alimenta o
+  stdin de `git <serviço> --stateless-rpc <repo>` (com inflate
+  quando `Content-Encoding: gzip` — a janela zlib 15+32 do PHP;
+  aqui, a crate `flate2` com o backend puro `zlib-rs`, já
+  presente na árvore de dependências via `zip`) e o stdout é a
+  resposta, com status 200 mesmo quando o git falha (o stderr é
+  descartado). O receive-pack roda **sem** checar o item antes
+  da autenticação: sem admin/dona é 401 `Unauthorized` puro
+  (`text/plain`, sem `WWW-Authenticate`); com admin e sem item,
+  o RPC responde o 404 do repo ausente. Push com sucesso (exit 0
+  e repo presente) reassar a página com os metadados novos e
+  atualiza o `size` do item (o `updateContent` do PHP).
+- Metadados (o `GitBackend::getRepoMetadata` do PHP): HEAD
+  inválido reaponta para `main`, senão `master`, senão a
+  primeira branch; branch padrão pelo `rev-parse --abbrev-ref
+  HEAD`; contagem `rev-list --count HEAD`; log de 15 com
+  `%h|%an|%ad|%s` partido em 4 pelo `explode('|', …, 4)`;
+  arquivos do `ls-tree -r -l HEAD` pela regex do PHP (tamanho
+  `-` vira 0); README é o primeiro basename
+  `readme(.md|.markdown|.txt)?` (sem caixa) na ordem da árvore,
+  lido com `git show HEAD:<caminho>`; `size` é a soma recursiva
+  dos arquivos do diretório do repo. Tudo por processo `git`,
+  como o PHP — o `git http-backend` e uma biblioteca git pura
+  foram recusados (o primeiro muda cabeçalhos e o
+  push-to-create; a segunda não é o protocolo do PHP).
+- `GET /<slug>` de item `git`: conta a view e queima
+  oneshot/cota **antes** de servir (apaga repo, assado e item),
+  como doc/gist. Bruto (Accept sem `text/html` ou `?raw`): o
+  texto `Fuxico Git Repository: <slug>` com clone URL, branch,
+  contagem de commits e a lista de arquivos com tamanhos em
+  bytes. Com `text/html`: o `<slug>.html` assado — rebake **só
+  por ausência**, com título `original_name ?: "<slug>.git"`,
+  o `created_at` do item e tema `zine`. Sub-rotas:
+  `/<slug>/raw[/<caminho>]` e `/<slug>/r` servem o
+  `git show HEAD:<caminho|README.md>` com o content-type por
+  extensão — conteúdo nulo (arquivo ausente **ou vazio**) **cai
+  para o fluxo GET normal**, como no PHP; `/<slug>/zip` é o
+  `git archive --format=zip HEAD` com o `Content-Disposition`
+  do `original_name` sanitizado (`[^\w\-]` → `_`) e
+  `Content-Length` exato — repo sem commits cai para o GET;
+  `/<slug>/embed.js` é o 404
+  `embed.js só disponível para gists e arquivos.` Sub-rota
+  desconhecida de item git também cai para o GET (o PHP não tem
+  guarda de tipo ali).
+- A página do repositório é o `RepoRenderer` do PHP portado no
+  módulo `git`: mesmo molde, mesmo CSS dual-skin (verbatim em
+  `assets/repo_estilos.css`), ícones por extensão, tamanhos com
+  `number_format(x, 1)`, data com `date('Y-m-d H:i:s')` e o
+  README renderizado pelo `markdown::analisar` com as opções
+  padrão. Título `''` ou igual ao slug vira o próprio slug.
+- Diferença consciente: o `resolveAuth` do PHP não conhece
+  tokens de serviço; o do server-rs tem o ramo Cara-Crachá
+  (#91) na frente, então um token de serviço com escopo
+  `admin` também é admin nas rotas git — é o desenho do #91,
+  não um desvio do porte.
+
 Fora desta fatia (respondem 501 até a fatia própria):
-`POST /api/git` e Git HTTP (#81) e busca remota
-(`remote`/`fetch`, resenha).
+busca remota (`remote`/`fetch`, resenha).
 
 Rodar:
 
