@@ -961,7 +961,14 @@ fn paridade_uploads_e_fallback_matriz() {
     let r = pedido(rs, "HEAD", "/", &[CURL], b"");
     assert_eq!(r.status, p.status, "HEAD na raiz");
 
-    // ---------- git: 501 honesto ----------
+    // ---------- git: info/refs de repo ausente (#81) ----------
+    let p = pedido(
+        php,
+        "GET",
+        "/algum/info/refs?service=git-upload-pack",
+        &[CURL],
+        b"",
+    );
     let r = pedido(
         rs,
         "GET",
@@ -969,7 +976,8 @@ fn paridade_uploads_e_fallback_matriz() {
         &[CURL],
         b"",
     );
-    assert_eq!(r.status, 501, "info/refs rs");
+    iguais_up(&p, &r, "info/refs de repo ausente");
+    assert_eq!(r.status, 404, "info/refs rs: {}", r.texto());
 
     // ---------- DELETE e gestão rustypaste ----------
     let up = sobe_com(
@@ -1442,18 +1450,27 @@ fn paridade_uploads_casos_ph7_mutacao() {
         assert_eq!(r.status, 405, "PUT 405: {}", r.texto());
     }
 
-    // Só no RS (o PHP roteia por outro caminho): git-receive-pack cai
-    // no não-portado; zip de arquivo também; og.png de doc também;
+    // A rota git casa antes da rota de item: GET em
+    // git-receive-pack é o 405 do PHP nos dois (#81). Só no RS:
+    // zip de arquivo cai no não-portado; og.png de doc também;
     // zip de doc cai pro GET do doc; POST em caminho de barras
     // repetidas sobe o arquivo pela raiz.
     let g = pedido(
+        php,
+        "GET",
+        &format!("/{slug}/git-receive-pack"),
+        &[CURL],
+        b"",
+    );
+    let g_rs = pedido(
         rs,
         "GET",
         &format!("/{slug}/git-receive-pack"),
         &[CURL],
         b"",
     );
-    assert_eq!(g.status, 501, "git-receive-pack: {}", g.texto());
+    iguais_up(&g, &g_rs, "GET git-receive-pack");
+    assert_eq!(g_rs.status, 405, "git-receive-pack: {}", g_rs.texto());
     let z = pedido(rs, "GET", &format!("/{slug}/zip"), &[CURL], b"");
     assert_eq!(z.status, 501, "zip de arquivo: {}", z.texto());
     let rd = sobe_upload(
