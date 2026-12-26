@@ -1,0 +1,131 @@
+<!DOCTYPE html>
+<html lang="pt-BR" data-theme="FXTEMA9">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>FXNOME9 · Repositório Git · Fuxico</title>
+    <meta property="og:type" content="website">
+    <meta property="og:title" content="FXNOME9 — Repositório Git Fuxico">
+    <meta property="og:description" content="Repositório git soberano hospedado via Fuxico">
+    <meta property="og:image" content="/FXSLUG9/og.png">
+    <meta property="og:image:width" content="1200">
+    <meta property="og:image:height" content="630">
+    <meta name="twitter:card" content="summary_large_image">
+    <meta name="twitter:title" content="FXNOME9 — Repositório Git Fuxico">
+    <meta name="twitter:description" content="Repositório git soberano hospedado via Fuxico">
+    <meta name="twitter:image" content="/FXSLUG9/og.png">
+    <style>
+        FXESTILOS9
+    </style>
+</head>
+<body class="theme-FXTEMA9">
+    <header class="repo-header">
+        <div class="repo-header-top">
+            <div class="repo-identity">
+                <a href="FXBASE9/" class="repo-back-link" title="Voltar ao início">← Fuxico</a>
+                <span class="repo-badge repo-badge-git">GIT</span>
+                <h1 class="repo-name">FXNOME9</h1>
+                <span class="repo-branch-badge">branch: FXBRANCH9</span>
+            </div>
+            <div class="repo-actions">
+                <button class="repo-btn repo-theme-toggle" id="themeToggleBtn" onclick="toggleRepoTheme()">
+                    <span id="themeToggleIcon">🎭</span>
+                    <span id="themeToggleText">Modo Acadêmico</span>
+                </button>
+            </div>
+        </div>
+
+        <div class="repo-meta-bar">
+            <div class="repo-meta-item">🌱 <strong>FXCOMMITS9</strong> commits</div>
+            <div class="repo-meta-item">💾 <strong>FKB9</strong> KB</div>
+            <div class="repo-meta-item">🕒 FXDATA9</div>
+        </div>
+
+        <div class="repo-clone-container">
+            <div class="repo-clone-wrapper">
+                <span class="repo-clone-label">git clone</span>
+                <input type="text" readonly value="FXCLONE9" id="cloneInput" class="repo-clone-input" onclick="this.select()">
+                <button class="repo-btn repo-copy-clone-btn" onclick="copyCloneUrl()">Copiar</button>
+            </div>
+            <div class="repo-remote-hint">
+                Dica: <code>git remote add fuxico FXCLONE9</code>
+            </div>
+        </div>
+    </header>
+
+    <main class="repo-main">
+FXSECOES9
+    </main>
+
+    <footer class="repo-footer">
+        <div class="repo-footer-content">
+            <p>Hospedado no <strong>Fuxico</strong> — forja efêmera & compartilhamento de arquivos sem caô.</p>
+        </div>
+    </footer>
+
+    <script>
+        function toggleRepoTheme() {
+            const html = document.documentElement;
+            const currentTheme = html.getAttribute('data-theme') || 'zine';
+            const nextTheme = currentTheme === 'zine' ? 'acad' : 'zine';
+            
+            html.setAttribute('data-theme', nextTheme);
+            document.body.className = 'theme-' + nextTheme;
+            
+            const btnText = document.getElementById('themeToggleText');
+            const btnIcon = document.getElementById('themeToggleIcon');
+            if (btnText && btnIcon) {
+                if (nextTheme === 'acad') {
+                    btnText.textContent = 'Modo Zine Trava';
+                    btnIcon.textContent = '✨';
+                } else {
+                    btnText.textContent = 'Modo Acadêmico';
+                    btnIcon.textContent = '🎭';
+                }
+            }
+            
+            try {
+                const url = new URL(window.location);
+                if (nextTheme === 'acad') {
+                    url.searchParams.set('acad', 'true');
+                } else {
+                    url.searchParams.delete('acad');
+                }
+                window.history.replaceState({}, '', url);
+            } catch (e) {}
+        }
+
+        function copyCloneUrl() {
+            const input = document.getElementById('cloneInput');
+            if (!input) return;
+            input.select();
+            input.setSelectionRange(0, 99999);
+            navigator.clipboard.writeText(input.value).then(() => {
+                const btn = document.querySelector('.repo-copy-clone-btn');
+                if (btn) {
+                    const original = btn.textContent;
+                    btn.textContent = 'Copiado!';
+                    setTimeout(() => { btn.textContent = original; }, 2000);
+                }
+            }).catch(() => {
+                document.execCommand('copy');
+            });
+        }
+
+        // Initialize URL ?acad=true override
+        (function() {
+            const params = new URLSearchParams(window.location.search);
+            if (params.get('acad') === 'true' || params.get('acad') === '1') {
+                document.documentElement.setAttribute('data-theme', 'acad');
+                document.body.className = 'theme-acad';
+                const btnText = document.getElementById('themeToggleText');
+                const btnIcon = document.getElementById('themeToggleIcon');
+                if (btnText && btnIcon) {
+                    btnText.textContent = 'Modo Zine Trava';
+                    btnIcon.textContent = '✨';
+                }
+            }
+        })();
+    </script>
+</body>
+</html>

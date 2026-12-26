@@ -11,11 +11,12 @@
 //! de planilhas sobre a biblioteca joaju-planilhas (#80, em
 //! [`render`]). Do #79 pousaram a página de planilha, o renderer
 //! Markdown ([`markdown`]), os fluxos de documento/zine e os fluxos
-//! de gist ([`gist`]); Git HTTP é o #81 — essa rota responde 501 até
-//! a sua fatia chegar.
+//! de gist ([`gist`]) e o Git HTTP smart protocol com a página do
+//! repositório ([`git`], #81).
 
 pub mod db;
 pub mod gist;
+pub mod git;
 pub mod markdown;
 pub mod mime;
 pub mod proto;
@@ -540,8 +541,6 @@ impl Estado {
         query: &HashMap<String, String>,
         rota: &str,
     ) -> Option<Quem> {
-        let cfg = &self.cfg;
-        let db = &self.db;
         let mut token: Option<String> = headers
             .get(header::AUTHORIZATION)
             .and_then(|v| v.to_str().ok())
@@ -557,7 +556,21 @@ impl Estado {
                 .or_else(|| query.get("token").cloned());
         }
         let token = token?;
-        let token = token.trim();
+        self.autenticar_token(&token, rota)
+    }
+
+    /// A cadeia de decisão do `resolveAuth` do PHP sobre um token
+    /// já extraído: prefixo `Bearer ` removido, vazio não
+    /// autentica; token com o prefixo do Fuxico decide na
+    /// Cara-Crachá, sem fallback; depois a ficha mestre e a
+    /// tabela `users`. As rotas git chamam isto direto com o
+    /// token das credenciais Basic/Bearer e com o cabeçalho cru
+    /// (o `getGitAuthCredentials` do PHP não consulta formulário
+    /// nem query).
+    fn autenticar_token(&self, token_bruto: &str, rota: &str) -> Option<Quem> {
+        let cfg = &self.cfg;
+        let db = &self.db;
+        let token = token_bruto.trim();
         let token = token
             .strip_prefix("Bearer ")
             .map(|r| r.trim())
@@ -611,6 +624,458 @@ impl Estado {
             self.db.delete_by_slug(&item.slug);
         }
     }
+}
+
+// ---------- Git HTTP (#81) ----------
+
+/// `base64_decode` do PHP sem o modo estrito: caracteres fora do
+/// alfabeto são ignorados.
+fn decodificar_base64(s: &str) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut acc: u32 = 0;
+    let mut nbits = 0;
+    for c in s.bytes() {
+        let v = match c {
+            b'A'..=b'Z' => c - b'A',
+            b'a'..=b'z' => c - b'a' + 26,
+            b'0'..=b'9' => c - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            _ => continue,
+        };
+        acc = (acc << 6) | v as u32;
+        nbits += 6;
+        if nbits >= 8 {
+            nbits -= 8;
+            out.push((acc >> nbits) as u8);
+        }
+    }
+    out
+}
+
+/// O resto do cabeçalho depois de `<esquema><espaços>`, com o
+/// esquema sem distinção de caso — os `#^Basic\s+(.+)$#i` e
+/// `#^Bearer\s+(.+)$#i` do `getGitAuthCredentials` do PHP.
+fn prefixo_esquema<'a>(header: &'a str, esquema: &str) -> Option<&'a str> {
+    let (ini, resto) = header.split_at_checked(esquema.len())?;
+    if !ini.eq_ignore_ascii_case(esquema) {
+        return None;
+    }
+    let resto = resto.trim_start_matches([' ', '\t']);
+    if resto.is_empty() {
+        None
+    } else {
+        Some(resto)
+    }
+}
+
+/// `App::getGitAuthCredentials` do PHP: Basic decodifica
+/// usuário:senha (o SAPI entrega o mesmo par em
+/// `PHP_AUTH_USER`/`PHP_AUTH_PW`), Bearer põe o segredo na
+/// senha; o token apresentado é a senha, ou o usuário quando a
+/// senha é vazia. A autenticação tenta o token e, em último
+/// caso, o cabeçalho cru inteiro. Devolve (token, auth).
+fn credenciais_git(st: &Estado, headers: &HeaderMap, rota: &str) -> (String, Option<Quem>) {
+    let header = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    let mut usuario = String::new();
+    let mut senha = String::new();
+    if let Some(resto) = prefixo_esquema(header, "Basic") {
+        let texto = texto_fonte(&decodificar_base64(resto));
+        match texto.split_once(':') {
+            Some((u, p)) => {
+                usuario = u.to_string();
+                senha = p.to_string();
+            }
+            None => usuario = texto,
+        }
+    } else if let Some(resto) = prefixo_esquema(header, "Bearer") {
+        senha = resto.to_string();
+    }
+    let token = if !senha.is_empty() { senha } else { usuario };
+    let auth = st
+        .autenticar_token(&token, rota)
+        .or_else(|| st.autenticar_token(header, rota));
+    (token, auth)
+}
+
+/// Admin ou dona do item, nas regras do GitBackend: dona é a
+/// usuária do item (o `user_id` igual, inclusive `null` de
+/// mestre/serviço contra item sem dona) ou quem apresenta o
+/// X-Token do item.
+fn git_admin_ou_dona(auth: &Option<Quem>, token: &str, item: &Item) -> bool {
+    let eh_admin = auth.as_ref().map(|a| a.role == "admin").unwrap_or(false);
+    let eh_dona = auth
+        .as_ref()
+        .map(|a| a.user_id == item.user_id)
+        .unwrap_or(false)
+        || (!token.is_empty() && token == item.x_token);
+    eh_admin || eh_dona
+}
+
+/// Assa a página da criação (e do push-to-create): o PHP chama
+/// o render com o array literal `['has_commits' => false]` —
+/// sem metadados reais, o tamanho sai 0.0 KB mesmo com o
+/// esqueleto do repo em disco (quirk fiel).
+fn assar_pagina_repo_vazia(
+    st: &Estado,
+    slug: &str,
+    titulo: &str,
+    criado_em: i64,
+    headers: &HeaderMap,
+) {
+    let pagina = git::renderizar_pagina(
+        &git::MetadadosRepo::vazio(),
+        &git::OpcoesRepo {
+            titulo: Some(titulo.to_string()),
+            slug: Some(slug.to_string()),
+            tema_padrao: None,
+            criado_em: Some(criado_em),
+            base_url: Some(base_url(&st.cfg, headers)),
+        },
+    );
+    let _ = std::fs::write(st.caminho_arquivo(&format!("{slug}.html")), pagina);
+}
+
+/// Assa a página do repositório em `files/<slug>.html`, como os
+/// `RepoRenderer::render(...)` + `file_put_contents` do PHP.
+fn assar_pagina_repo(st: &Estado, slug: &str, titulo: &str, criado_em: i64, headers: &HeaderMap) {
+    let repo = st
+        .cfg
+        .data_dir
+        .join("repos")
+        .join(format!("{slug}.git"));
+    let meta = git::metadados(&repo);
+    let pagina = git::renderizar_pagina(
+        &meta,
+        &git::OpcoesRepo {
+            titulo: Some(titulo.to_string()),
+            slug: Some(slug.to_string()),
+            tema_padrao: None,
+            criado_em: Some(criado_em),
+            base_url: Some(base_url(&st.cfg, headers)),
+        },
+    );
+    let _ = std::fs::write(st.caminho_arquivo(&format!("{slug}.html")), pagina);
+}
+
+/// A resposta do anúncio `info/refs`: corpo do [`git::anuncio_refs`]
+/// com o Content-Type do serviço e o trio de cache do PHP.
+fn anuncio_resp(repo: &std::path::Path, servico: &str) -> Response {
+    Resp::nova(
+        StatusCode::OK,
+        &format!("application/x-{servico}-advertisement"),
+        git::anuncio_refs(repo, servico),
+    )
+    .com_header(
+        "cache-control",
+        "no-cache, no-store, max-age=0, must-revalidate",
+    )
+    .com_header("pragma", "no-cache")
+    .com_header("expires", "Fri, 01 Jan 1980 00:00:00 GMT")
+    .into_response()
+}
+
+/// O 401 com desafio Basic das rotas git: o PHP só manda o
+/// `WWW-Authenticate` e o corpo — o Content-Type é o padrão do
+/// SAPI (`text/html; charset=UTF-8`).
+fn git_401_desafio(corpo: &str) -> Response {
+    Resp::nova(
+        StatusCode::UNAUTHORIZED,
+        "text/html; charset=UTF-8",
+        corpo.as_bytes().to_vec(),
+    )
+    .com_header("www-authenticate", "Basic realm=\"Fuxico Git\"")
+    .into_response()
+}
+
+/// `GitBackend::handleInfoRefs` do PHP.
+fn git_info_refs(
+    st: &Arc<Estado>,
+    slug: &str,
+    repo: &std::path::Path,
+    query: &HashMap<String, String>,
+    headers: &HeaderMap,
+) -> Response {
+    let servico = query.get("service").map(|s| s.as_str()).unwrap_or("");
+    match servico {
+        "git-upload-pack" => {
+            if !repo.is_dir() {
+                return plain(StatusCode::NOT_FOUND, "Repository not found\n");
+            }
+            anuncio_resp(repo, servico)
+        }
+        "git-receive-pack" => {
+            let item = st.db.find_by_slug(slug);
+            let rota = format!("GET /{slug}.git/info/refs");
+            let (token, auth) = credenciais_git(st, headers, &rota);
+            if let Some(it) = &item {
+                if !git_admin_ou_dona(&auth, &token, it) {
+                    return git_401_desafio("Authentication required\n");
+                }
+                return anuncio_resp(repo, servico);
+            }
+            // Push-to-create: sem item, quem se autentica cria o
+            // repo com o X-Token sendo o token apresentado.
+            if token.is_empty() {
+                return git_401_desafio("Authentication required to create repository\n");
+            }
+            if !st.cfg.public_mode && auth.is_none() {
+                return plain(StatusCode::UNAUTHORIZED, "Unauthorized\n");
+            }
+            let _ = git::init_bare_repo(repo);
+            let agora_i = agora();
+            let novo = NovoItem {
+                slug: slug.to_string(),
+                original_name: Some(format!("{slug}.git")),
+                tipo: "git".into(),
+                target_url: None,
+                file_path: Some(format!("{slug}.git")),
+                mime_type: Some("application/x-git".into()),
+                size: 0,
+                x_token: token.clone(),
+                is_oneshot: false,
+                expires_at: None,
+                user_id: auth.as_ref().and_then(|a| a.user_id.clone()),
+                data: None,
+            };
+            st.db.create_item(&novo, &hex_aleatorio(8), agora_i);
+            assar_pagina_repo_vazia(st, slug, &format!("{slug}.git"), agora_i, headers);
+            anuncio_resp(repo, servico)
+        }
+        _ => plain(StatusCode::BAD_REQUEST, "Invalid git service\n"),
+    }
+}
+
+/// O corpo do RPC, com o inflate do filtro zlib do PHP quando o
+/// cliente declara `Content-Encoding: gzip`.
+fn corpo_rpc(headers: &HeaderMap, corpo: &[u8]) -> Vec<u8> {
+    let gzip = headers
+        .get("content-encoding")
+        .and_then(|v| v.to_str().ok())
+        .map(|v| v.trim().eq_ignore_ascii_case("gzip"))
+        .unwrap_or(false);
+    if gzip {
+        git::inflar(corpo)
+    } else {
+        corpo.to_vec()
+    }
+}
+
+/// `GitBackend::handleGitRoute` do PHP: `info/refs` (qualquer
+/// método) e os dois RPC (só POST; o despacho já reescreveu
+/// HEAD como GET).
+fn tratar_git_http(
+    st: &Arc<Estado>,
+    slug: &str,
+    acao: &str,
+    method: &Method,
+    query: &HashMap<String, String>,
+    headers: &HeaderMap,
+    corpo: &[u8],
+) -> Response {
+    let repo = st
+        .cfg
+        .data_dir
+        .join("repos")
+        .join(format!("{slug}.git"));
+    if acao == "info/refs" {
+        return git_info_refs(st, slug, &repo, query, headers);
+    }
+    if *method != Method::POST {
+        return plain(StatusCode::METHOD_NOT_ALLOWED, "Method Not Allowed\n");
+    }
+    if acao == "git-upload-pack" {
+        if !repo.is_dir() {
+            return plain(StatusCode::NOT_FOUND, "Repository not found\n");
+        }
+        let (saida, _) = git::rpc(&repo, "git-upload-pack", &corpo_rpc(headers, corpo));
+        return Resp::nova(
+            StatusCode::OK,
+            "application/x-git-upload-pack-result",
+            saida,
+        )
+        .com_header(
+            "cache-control",
+            "no-cache, no-store, max-age=0, must-revalidate",
+        )
+        .com_header("pragma", "no-cache")
+        .into_response();
+    }
+    // git-receive-pack: a autenticação vem antes de qualquer
+    // checagem de existência.
+    let item = st.db.find_by_slug(slug);
+    let rota = format!("POST /{slug}.git/git-receive-pack");
+    let (token, auth) = credenciais_git(st, headers, &rota);
+    let autorizado = match &item {
+        Some(it) => git_admin_ou_dona(&auth, &token, it),
+        None => auth.as_ref().map(|a| a.role == "admin").unwrap_or(false),
+    };
+    if !autorizado {
+        return plain(StatusCode::UNAUTHORIZED, "Unauthorized\n");
+    }
+    if !repo.is_dir() {
+        return plain(StatusCode::NOT_FOUND, "Repository not found\n");
+    }
+    let (saida, codigo) = git::rpc(&repo, "git-receive-pack", &corpo_rpc(headers, corpo));
+    if codigo == Some(0) {
+        if let Some(it) = &item {
+            // O rebake do push usa `original_name ?? "<slug>.git"`
+            // (o `??` do PHP: string vazia fica vazia).
+            let titulo = it
+                .original_name
+                .clone()
+                .unwrap_or_else(|| format!("{slug}.git"));
+            assar_pagina_repo(st, slug, &titulo, it.created_at, headers);
+            let meta = git::metadados(&repo);
+            st.db.update_content_size(slug, meta.tamanho);
+        }
+    }
+    Resp::nova(
+        StatusCode::OK,
+        "application/x-git-receive-pack-result",
+        saida,
+    )
+    .com_header(
+        "cache-control",
+        "no-cache, no-store, max-age=0, must-revalidate",
+    )
+    .com_header("pragma", "no-cache")
+    .into_response()
+}
+
+/// O `(string)` do PHP sobre o campo do corpo da API (escalares);
+/// ausente ou nulo devolve `None`.
+fn valor_texto(campo: &Campo) -> Option<String> {
+    match campo {
+        Campo::Ausente => None,
+        Campo::Json(proto::JsonVal::Null) => None,
+        Campo::Json(v) => Some(v.php_string()),
+        Campo::Texto(s) => Some(s.clone()),
+    }
+}
+
+/// O `is_string($data[campo])` do PHP: só texto de verdade —
+/// string JSON ou campo de formulário.
+fn valor_string(campo: &Campo) -> Option<String> {
+    match campo {
+        Campo::Json(proto::JsonVal::Str(s)) => Some(s.clone()),
+        Campo::Texto(s) => Some(s.clone()),
+        _ => None,
+    }
+}
+
+/// `preg_replace('/[^\w\-]/', '-', $name)` do PHP, byte a byte:
+/// `[A-Za-z0-9_-]` fica, todo o resto vira `-`.
+fn higienizar_slug_git(nome: &str) -> String {
+    nome.bytes()
+        .map(|b| {
+            if b.is_ascii_alphanumeric() || b == b'_' || b == b'-' {
+                b as char
+            } else {
+                '-'
+            }
+        })
+        .collect()
+}
+
+/// `App::handleGitApi` do PHP: `POST /api/git` cria o repo bare
+/// e o item, assa a página vazia e devolve o JSON pretty com o
+/// X-Token também no cabeçalho `x-token`.
+fn api_git(
+    st: &Arc<Estado>,
+    auth: &Option<Quem>,
+    headers: &HeaderMap,
+    corpo: &[u8],
+) -> Response {
+    let cfg = &st.cfg;
+    let dados = CorpoApi::novo(headers, corpo, RegraCorpo::Padrao);
+    let nome = valor_string(&dados.campo("name")).or_else(|| valor_string(&dados.campo("slug")));
+    let slug = match nome.as_deref() {
+        Some(n) if !n.is_empty() => higienizar_slug_git(n),
+        _ => gerar_slug(&st.db, false, cfg),
+    };
+    if slug.is_empty() || st.db.slug_taken(&slug) {
+        return json_resp(
+            StatusCode::CONFLICT,
+            "{\"error\":\"Slug already exists or is invalid\"}".into(),
+            false,
+        );
+    }
+    let token = match valor_string(&dados.campo("token")) {
+        Some(t) if !t.is_empty() => t,
+        _ => hex_aleatorio(16),
+    };
+    let expires =
+        valor_texto(&dados.campo("expire")).or_else(|| valor_texto(&dados.campo("expires")));
+    let expires_at = proto::parse_expiration(expires.as_deref(), agora());
+    let repo = cfg
+        .data_dir
+        .join("repos")
+        .join(format!("{slug}.git"));
+    if !git::init_bare_repo(&repo) {
+        return json_resp(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "{\"error\":\"Failed to initialize git repository\"}".into(),
+            false,
+        );
+    }
+    let original = nome
+        .clone()
+        .filter(|n| !n.is_empty())
+        .unwrap_or_else(|| slug.clone());
+    let agora_i = agora();
+    let novo = NovoItem {
+        slug: slug.clone(),
+        original_name: Some(original.clone()),
+        tipo: "git".into(),
+        target_url: None,
+        file_path: Some(format!("{slug}.git")),
+        mime_type: Some("application/x-git".into()),
+        size: 0,
+        x_token: token.clone(),
+        is_oneshot: false,
+        expires_at,
+        user_id: auth.as_ref().and_then(|a| a.user_id.clone()),
+        data: None,
+    };
+    st.db.create_item(&novo, &hex_aleatorio(8), agora_i);
+    // O assado da criação usa o título "{$slug}.git", como no PHP
+    // — não o `original_name` (que só aparece nos rebakes).
+    assar_pagina_repo_vazia(st, &slug, &format!("{slug}.git"), agora_i, headers);
+    let base = base_url(cfg, headers);
+    let corpo_json = format!(
+        "{{\n    \"success\": true,\n    \"slug\": \"{}\",\n    \"clone_url\": \"{}\",\n    \"web_url\": \"{}\",\n    \"x_token\": \"{}\",\n    \"expires_at\": {}\n}}",
+        proto::json_escape_sem_barra(&slug),
+        proto::json_escape_sem_barra(&format!("{base}/{slug}.git")),
+        proto::json_escape_sem_barra(&format!("{base}/{slug}")),
+        proto::json_escape_sem_barra(&token),
+        expires_at
+            .map(|v| v.to_string())
+            .unwrap_or_else(|| "null".into()),
+    );
+    Resp::nova(StatusCode::OK, "application/json", corpo_json.into_bytes())
+        .com_header("x-token", &token)
+        .into_response()
+}
+
+/// O nome do ZIP de um item git: `original_name` (ou o slug)
+/// com `[^\w\-]` virando `_`, byte a byte, mais `.zip`.
+fn nome_zip_git(item: &Item) -> String {
+    let base = item.original_name.as_deref().unwrap_or(&item.slug);
+    let limpo: String = base
+        .bytes()
+        .map(|b| {
+            if b.is_ascii_alphanumeric() || b == b'_' || b == b'-' {
+                b as char
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    format!("{limpo}.zip")
 }
 
 // ---------- raiz ----------
@@ -2507,12 +2972,12 @@ async fn tratar_api(
         }
     }
 
-    // Gist é a sub-fatia final do #79; Git HTTP é o #81 e segue 501.
+    // Gist é a sub-fatia final do #79; Git HTTP é o #81.
     if endpoint == "gist" && *method == Method::POST {
         return api_gist(st, &auth, headers, corpo, &form);
     }
     if endpoint == "git" && *method == Method::POST {
-        return nao_portada();
+        return api_git(st, &auth, headers, corpo);
     }
 
     if endpoint == "stats" && *method == Method::GET {
@@ -4330,11 +4795,36 @@ async fn fallback(
         };
         return tratar_api(&st, endpoint, &metodo, &q, &headers, &corpo).await;
     }
-    if path.contains("/info/refs")
-        || path.contains("/git-upload-pack")
-        || path.contains("/git-receive-pack")
+    // Git HTTP (#81): a regex do despacho do PHP sobre o
+    // caminho — `<slug>[.git]/<ação>`, slug de um segmento só
+    // (a ação `info/refs` tem dois segmentos).
     {
-        return nao_portada();
+        let (prefixo, acao) = if let Some(p) = path.strip_suffix("/info/refs") {
+            (p, "info/refs")
+        } else if let Some(p) = path.strip_suffix("/git-upload-pack") {
+            (p, "git-upload-pack")
+        } else if let Some(p) = path.strip_suffix("/git-receive-pack") {
+            (p, "git-receive-pack")
+        } else {
+            ("", "")
+        };
+        if !acao.is_empty() && !prefixo.is_empty() && !prefixo.contains('/') {
+            let slug_git = match prefixo.strip_suffix(".git") {
+                Some(s) if !s.is_empty() => s,
+                _ => prefixo,
+            };
+            if prefixo
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
+            {
+                let metodo = if method == Method::HEAD {
+                    Method::GET
+                } else {
+                    method.clone()
+                };
+                return tratar_git_http(&st, slug_git, acao, &metodo, &q, &headers, &corpo);
+            }
+        }
     }
 
     let partes: Vec<&str> = path.split('/').collect();
@@ -4424,6 +4914,52 @@ async fn fallback(
                 }
             }
         }
+        // Sub-rotas de git (#81): raw/r e zip pelo processo git;
+        // conteúdo nulo e zip nulo não retornam aqui — caem pro
+        // fluxo GET normal, como no PHP. O embed.js é o 404 dele.
+        if item.tipo == "git" {
+            if acao == "embed.js" {
+                return Resp::texto(
+                    StatusCode::NOT_FOUND,
+                    "404 Not Found: embed.js só disponível para gists e arquivos.\n",
+                )
+                .into_response();
+            }
+            let repo_git = st
+                .cfg
+                .data_dir
+                .join("repos")
+                .join(format!("{slug}.git"));
+            if acao == "raw" || acao == "r" {
+                let pedido_nome = if partes.len() > 2 {
+                    partes[2..].join("/")
+                } else {
+                    "README.md".to_string()
+                };
+                if let Some(bytes) = git::conteudo_arquivo(&repo_git, &pedido_nome) {
+                    let mime = match mime::extensao(&pedido_nome).as_str() {
+                        "md" | "markdown" => "text/markdown; charset=UTF-8",
+                        "json" => "application/json; charset=UTF-8",
+                        "html" => "text/html; charset=UTF-8",
+                        "css" => "text/css; charset=UTF-8",
+                        _ => "text/plain; charset=UTF-8",
+                    };
+                    return Resp::nova(StatusCode::OK, mime, bytes).into_response();
+                }
+            }
+            if acao == "zip" {
+                if let Some(zip) = git::arquivo_zip(&repo_git) {
+                    let mut r = Resp::nova(StatusCode::OK, "application/zip", zip);
+                    r.headers.push((
+                        "content-disposition".into(),
+                        format!("attachment; filename=\"{}\"", nome_zip_git(&item)),
+                    ));
+                    r.headers
+                        .push(("content-length".into(), r.body.len().to_string()));
+                    return r.into_response();
+                }
+            }
+        }
         if acao == "og" || acao == "og.png" || acao == "embed.js" || acao == "zip" {
             // Em item doc, o PHP responde o embed.js com o 404
             // dele (o widget é de gist e de arquivo) e deixa o zip
@@ -4446,7 +4982,9 @@ async fn fallback(
                 )
                 .into_response();
             }
-            if !((item.tipo == "doc" || item.tipo == "gist") && acao == "zip") {
+            if !((item.tipo == "doc" || item.tipo == "gist" || item.tipo == "git")
+                && acao == "zip")
+            {
                 return nao_portada();
             }
         }
@@ -4479,7 +5017,7 @@ async fn fallback(
                 .into_response(),
             };
         }
-        if item.tipo != "file" && item.tipo != "doc" && item.tipo != "gist" {
+        if item.tipo != "file" && item.tipo != "doc" && item.tipo != "gist" && item.tipo != "git" {
             return nao_portada();
         }
     }
@@ -4684,6 +5222,91 @@ async fn fallback(
                     // O `streamFile` com a queima serve o assado e
                     // o apaga ao fim do pedido (o parâmetro
                     // `$oneshot` dele é o `$shouldBurn`).
+                    let caminho = st.caminho_arquivo(&html_nome);
+                    let bytes = std::fs::read(&caminho).unwrap_or_default();
+                    let resp = servir_stream(
+                        bytes,
+                        "text/html; charset=UTF-8",
+                        &html_nome,
+                        true,
+                        &headers,
+                    );
+                    let _ = std::fs::remove_file(&caminho);
+                    return resp;
+                }
+                return stream_puro(
+                    &st,
+                    &html_nome,
+                    "text/html; charset=UTF-8",
+                    &html_nome,
+                    true,
+                    &headers,
+                );
+            }
+            "git" => {
+                st.db.increment_views(&slug);
+                let views_depois = item.views + 1;
+                let queima = item.is_oneshot
+                    || item
+                        .max_downloads
+                        .map(|max| views_depois >= max)
+                        .unwrap_or(false);
+                if queima {
+                    // O PHP apaga arquivos e item ANTES de servir:
+                    // o texto puro sai com os metadados do repo já
+                    // apagado e o HTML sai a página reassada vazia.
+                    st.apagar_arquivos_item(&item);
+                    st.db.delete_by_slug(&slug);
+                }
+                let aceita = headers
+                    .get(header::ACCEPT)
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or("");
+                let bruto = q.contains_key("raw") || !aceita.contains("text/html");
+                let repo_git = st
+                    .cfg
+                    .data_dir
+                    .join("repos")
+                    .join(format!("{slug}.git"));
+                if bruto {
+                    let meta = git::metadados(&repo_git);
+                    let mut texto = format!(
+                        "Fuxico Git Repository: {slug}\nClone URL: {}/{slug}.git\nBranch: {} ({} commits)\n",
+                        base_url(&st.cfg, &headers),
+                        meta.branch_padrao,
+                        meta.total_commits
+                    );
+                    if !meta.arquivos.is_empty() {
+                        texto.push_str(&format!("Files ({}):\n", meta.arquivos.len()));
+                        for arquivo in &meta.arquivos {
+                            texto.push_str(&format!(
+                                "  - {} ({} bytes)\n",
+                                arquivo.nome, arquivo.tamanho
+                            ));
+                        }
+                    }
+                    return Resp::nova(
+                        StatusCode::OK,
+                        "text/plain; charset=UTF-8",
+                        texto.into_bytes(),
+                    )
+                    .into_response();
+                }
+                // Rebake só por ausência do assado, com o título
+                // `original_name ?: "<slug>.git"`, o `created_at`
+                // do item e o tema zine.
+                let html_nome = format!("{slug}.html");
+                if !st.caminho_arquivo(&html_nome).is_file() {
+                    let titulo = item
+                        .original_name
+                        .clone()
+                        .filter(|n| !n.is_empty())
+                        .unwrap_or_else(|| format!("{slug}.git"));
+                    assar_pagina_repo(&st, &slug, &titulo, item.created_at, &headers);
+                }
+                if queima {
+                    // O `streamFile` com a queima serve o assado e
+                    // o apaga ao fim do pedido.
                     let caminho = st.caminho_arquivo(&html_nome);
                     let bytes = std::fs::read(&caminho).unwrap_or_default();
                     let resp = servir_stream(

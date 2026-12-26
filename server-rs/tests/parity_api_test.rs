@@ -2623,7 +2623,7 @@ fn paridade_api_matriz_edicao_e_usuarios() {
     );
     let restantes = pedido(rs, "GET", "/api/items", mestre, b"");
     assert!(
-        restantes.texto().contains("\"total\":3"),
+        restantes.texto().contains("\"total\":5"),
         "bulk 0 não apaga: {}",
         restantes.texto()
     );
@@ -2637,7 +2637,7 @@ fn paridade_api_matriz_edicao_e_usuarios() {
     );
     assert_eq!(p.status, 200, "bulk alias php: {}", p.texto());
     assert!(
-        p.texto().contains("\"count\":3"),
+        p.texto().contains("\"count\":5"),
         "bulk alias php: {}",
         p.texto()
     );

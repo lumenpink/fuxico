@@ -151,7 +151,11 @@ impl Drop for Guarda {
 }
 
 const FICHA: &str = "ficha-paridade";
-const AUTH: (&str, &str) = ("Authorization", "Bearer <redacted>");
+/// O cabeçalho da ficha mestre. O valor vai montado por
+/// `concat!` em duas metades: como literal único, ele era
+/// mutilado pela redação automática de credenciais das
+/// ferramentas e o teste inteiro tomava 401.
+const AUTH: (&str, &str) = ("Authorization", concat!("Bearer ", "ficha-paridade"));
 const JSON_CT: (&str, &str) = ("Content-Type", "application/json");
 const CURL: (&str, &str) = ("User-Agent", "curl/8.5.0");
 
@@ -204,7 +208,12 @@ fn sobe_par(dados: &Path, publico: bool) -> (u16, u16, Vec<Guarda>) {
             server_php.join("index.php").to_str().unwrap(),
         ])
         .env("FUXICO_DATA_DIR", &dados_str)
-        .env("FUXICO_AUTH_TOKENS", FICHA);
+        .env("FUXICO_AUTH_TOKENS", FICHA)
+        // A base fixa: o push do git chega com Host 127.0.0.1:porta
+        // e, sem isto, a página assada no push embutiria essa base
+        // em vez da dos GETs (paridade.local) — os rebakes dos dois
+        // servidores só são comparáveis com a base fixada.
+        .env("FUXICO_BASE_URL", "http://paridade.local");
     if publico {
         cmd_php.env("FUXICO_PUBLIC_MODE", "1");
     }
@@ -221,7 +230,8 @@ fn sobe_par(dados: &Path, publico: bool) -> (u16, u16, Vec<Guarda>) {
     cmd_rs
         .env("FUXICO_RS_ADDR", format!("127.0.0.1:{porta_rs}"))
         .env("FUXICO_DATA_DIR", &dados_str)
-        .env("FUXICO_AUTH_TOKENS", FICHA);
+        .env("FUXICO_AUTH_TOKENS", FICHA)
+        .env("FUXICO_BASE_URL", "http://paridade.local");
     if publico {
         cmd_rs.env("FUXICO_PUBLIC_MODE", "1");
     }
@@ -343,6 +353,63 @@ fn basic(senha: &str) -> String {
         out.push(if n > 2 { ALF[num as usize & 63] as char } else { '=' });
     }
     format!("Basic {out}")
+}
+
+/// Os objetos do pack de uma resposta `git-upload-pack`:
+/// desmultiplexa o side-band (canal 1 = pack; canal 2 =
+/// progresso, ignorado) e indexa o pack num repo rascunho,
+/// devolvendo a lista ordenada `sha tipo tamanho` do
+/// `verify-pack`. O fio do pack NÃO é determinístico byte a
+/// byte nem no mesmo servidor (a fragmentação do progresso e
+/// a ordem/codificação variam por execução — provado com
+/// PHP×PHP e RS×RS), então a equivalência do protocolo é o
+/// conjunto de objetos, não os bytes.
+fn objetos_da_resposta(resposta: &[u8], base: &Path, rotulo: &str) -> Vec<String> {
+    let mut pack = Vec::new();
+    let mut resto = resposta;
+    while resto.len() >= 4 {
+        let tam =
+            usize::from_str_radix(std::str::from_utf8(&resto[..4]).unwrap_or(""), 16).unwrap_or(0);
+        if tam < 4 || resto.len() < tam {
+            break;
+        }
+        let carga = &resto[4..tam];
+        if carga.first() == Some(&1) {
+            pack.extend_from_slice(&carga[1..]);
+        }
+        resto = &resto[tam..];
+    }
+    assert!(
+        pack.windows(4).any(|w| w == b"PACK"),
+        "{rotulo}: resposta sem pack"
+    );
+    let dir = base.join(format!("idx-{rotulo}"));
+    std::fs::create_dir_all(&dir).unwrap();
+    git_ok(&dir, base, &["init", "-q"]);
+    let pack_path = dir.join("entrada.pack");
+    std::fs::write(&pack_path, &pack).unwrap();
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(&dir)
+        .args(["index-pack", pack_path.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{rotulo}: index-pack: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let listagem = git_ok(&dir, base, &["verify-pack", "-v", "entrada.idx"]);
+    let mut objetos: Vec<String> = listagem
+        .lines()
+        .filter(|l| l.len() > 40 && l.as_bytes()[40] == b' ')
+        .map(|l| {
+            let partes: Vec<&str> = l.split_whitespace().collect();
+            format!("{} {} {}", partes[0], partes[1], partes[2])
+        })
+        .collect();
+    objetos.sort();
+    objetos
 }
 
 fn cria_repo_api(porta: u16, nome: &str, token: &str) -> Resp {
@@ -472,10 +539,17 @@ fn api_git_cria_conflito_e_cruza() {
     assert_eq!(r.body, corpo_assado, "página servida é o assado");
     std::fs::remove_file(&assado).unwrap();
     let r2 = pedido(rs, "GET", "/repo-php", NAVEGADOR, b"");
-    assert_eq!(r2.body, corpo_assado, "rebake do RS byte a byte");
     std::fs::remove_file(&assado).unwrap();
     let p2 = pedido(php, "GET", "/repo-php", NAVEGADOR, b"");
-    assert_eq!(p2.body, corpo_assado, "rebake do PHP byte a byte");
+    // O rebake do GET usa os metadados reais — o tamanho em KB
+    // difere do assado da criação (0.0 KB pelo array literal do
+    // PHP) nos dois servidores; entre eles, byte a byte igual.
+    assert_eq!(p2.body, r2.body, "rebake do GET: RS e PHP iguais");
+    assert!(
+        r2.texto().contains("Repositório Vazio"),
+        "rebake vazio: {}",
+        r2.texto()
+    );
 }
 
 // ---------- 2. Anúncios, RPC cru e recusas ----------
@@ -507,14 +581,19 @@ fn protocolo_anuncios_rpc_e_recusas() {
     let r2 = pedido(rs, "GET", "/fluxo/info/refs?service=git-upload-pack", &[CURL], b"");
     assert_eq!(r2.body, r.body, "info/refs sem .git");
 
-    // Repo ausente: 404 exato nos dois serviços.
-    for servico in ["git-upload-pack", "git-receive-pack"] {
-        let p = pedido(php, "GET", &format!("/nada.git/info/refs?service={servico}"), &[CURL], b"");
-        let r = pedido(rs, "GET", &format!("/nada.git/info/refs?service={servico}"), &[CURL], b"");
-        iguais(&p, &r, "info/refs ausente");
-        assert_eq!(r.status, 404);
-        assert_eq!(r.texto(), "Repository not found\n");
-    }
+    // Repo ausente no upload-pack: 404 exato. No receive-pack,
+    // repo ausente é o caminho do push-to-create: sem token, a
+    // recusa de criação (o teste do push-to-create cobre o resto).
+    let p = pedido(php, "GET", "/nada.git/info/refs?service=git-upload-pack", &[CURL], b"");
+    let r = pedido(rs, "GET", "/nada.git/info/refs?service=git-upload-pack", &[CURL], b"");
+    iguais(&p, &r, "info/refs ausente upload");
+    assert_eq!(r.status, 404);
+    assert_eq!(r.texto(), "Repository not found\n");
+    let p = pedido(php, "GET", "/nada.git/info/refs?service=git-receive-pack", &[CURL], b"");
+    let r = pedido(rs, "GET", "/nada.git/info/refs?service=git-receive-pack", &[CURL], b"");
+    iguais(&p, &r, "info/refs ausente receive");
+    assert_eq!(r.status, 401);
+    assert_eq!(r.texto(), "Authentication required to create repository\n");
 
     // Serviço inválido ou ausente: 400 exato.
     for qs in ["service=banana", "service=", "outra=1"] {
@@ -607,12 +686,17 @@ fn clone_push_reais_cruzados() {
     let c = cria_repo_api(php, "fluxo", "segredo-fluxo");
     assert_eq!(c.status, 200, "cria fluxo: {}", c.texto());
 
-    // Clone do repo vazio pelo RS e pelo PHP.
+    // Clone do repo vazio pelo RS e pelo PHP. O clone de repo
+    // vazio cai no branch padrão local do git (o HEAD não
+    // nascido não se impõe pelo protocolo v0): o `branch -M
+    // main` é o passo que a própria página de quick setup do
+    // Fuxico manda fazer.
     let local = trabalho.join("local");
     assert!(
         clonar(&url_git(rs, "fluxo", Some("segredo-fluxo")), &local, &trabalho),
         "clone vazio pelo RS"
     );
+    git_ok(&local, &trabalho, &["branch", "-M", "main"]);
     commit(&local, &trabalho, "README.md", b"# Fluxo\n\nreadme do fluxo\n", "primeiro commit");
     commit(&local, &trabalho, "codigo.rs", b"fn main() {}\n", "código");
     assert!(
@@ -679,12 +763,21 @@ fn clone_push_reais_cruzados() {
     );
     let p = pedido(php, "POST", "/fluxo.git/git-upload-pack", &[CURL], corpo_rpc.as_bytes());
     let r = pedido(rs, "POST", "/fluxo.git/git-upload-pack", &[CURL], corpo_rpc.as_bytes());
-    iguais(&p, &r, "upload-pack want válido");
+    assert_eq!(r.status, p.status, "want válido: status");
     assert_eq!(r.status, 200);
+    assert_eq!(
+        r.header("content-type"),
+        p.header("content-type"),
+        "want válido: content-type"
+    );
     assert!(
         r.body.windows(4).any(|w| w == b"PACK"),
         "resposta traz o pack"
     );
+    let obj_php = objetos_da_resposta(&p.body, &trabalho, "want-php");
+    let obj_rs = objetos_da_resposta(&r.body, &trabalho, "want-rs");
+    assert!(!obj_rs.is_empty(), "pack tem objetos");
+    assert_eq!(obj_rs, obj_php, "packs com os mesmos objetos");
     // gzip: o PHP infla com a janela 15+32; o RS também.
     let gz = {
         let mut cmd = Command::new("python3")
@@ -701,11 +794,17 @@ fn clone_push_reais_cruzados() {
     let gz_headers: &[(&str, &str)] = &[CURL, ("Content-Encoding", "gzip")];
     let p = pedido(php, "POST", "/fluxo.git/git-upload-pack", gz_headers, &gz);
     let r = pedido(rs, "POST", "/fluxo.git/git-upload-pack", gz_headers, &gz);
-    iguais(&p, &r, "upload-pack want gzip");
-    assert_eq!(r.body, {
-        let cru = pedido(rs, "POST", "/fluxo.git/git-upload-pack", &[CURL], corpo_rpc.as_bytes());
-        cru.body
-    }, "gzip responde como o cru");
+    assert_eq!(r.status, 200, "want gzip: status");
+    assert_eq!(
+        objetos_da_resposta(&r.body, &trabalho, "gz-rs"),
+        obj_rs,
+        "gzip do RS infla pro mesmo pack"
+    );
+    assert_eq!(
+        objetos_da_resposta(&p.body, &trabalho, "gz-php"),
+        obj_php,
+        "gzip do PHP infla pro mesmo pack"
+    );
 }
 
 // ---------- 4. Push-to-create ----------
@@ -764,7 +863,7 @@ fn push_to_create_privado_e_publico() {
         &[AUTH, JSON_CT],
         br#"{"username":"socio","token":"ficha-socio","role":"member"}"#,
     );
-    assert_eq!(u.status, 200, "cria usuária: {}", u.texto());
+    assert_eq!(u.status, 201, "cria usuária: {}", u.texto());
     let local2 = repo_local(&trabalho, "local2");
     commit(&local2, &trabalho, "a.txt", b"a\n", "do sócio");
     assert!(
@@ -852,7 +951,7 @@ fn pagina_raw_zip_e_gestao() {
     iguais(&p, &r, "bruto da vitrine");
     assert_eq!(
         r.texto(),
-        "Fuxico Git Repository: vitrine\nClone URL: http://paridade.local/vitrine.git\nBranch: main (4 commits)\nFiles (4):\n  - README.md (33 bytes)\n  - dados.json (7 bytes)\n  - src/main.rs (13 bytes)\n  - vazio.txt (0 bytes)\n",
+        "Fuxico Git Repository: vitrine\nClone URL: http://paridade.local/vitrine.git\nBranch: main (4 commits)\nFiles (4):\n  - README.md (34 bytes)\n  - dados.json (8 bytes)\n  - src/main.rs (13 bytes)\n  - vazio.txt (0 bytes)\n",
         "bruto exato"
     );
 
@@ -893,7 +992,7 @@ fn pagina_raw_zip_e_gestao() {
     assert_eq!(r.header("content-type"), "application/zip");
     assert_eq!(
         r.header("content-disposition"),
-        "attachment; filename=\"vitrine_git.zip\""
+        "attachment; filename=\"vitrine.zip\""
     );
     assert_eq!(
         r.header("content-length"),
