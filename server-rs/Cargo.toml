@@ -26,3 +26,7 @@ joaju-planilhas = { version = "=0.1.0-dev.4", registry = "lumen" }
 # cara-cracha (módulo tokens, features padrão sqlite + axum),
 # consumida só do registro da Gambi, nunca do crates.io.
 cara-cracha = { version = "=0.1.0-dev.1", registry = "lumen" }
+# Inflate dos corpos gzip do protocolo git (#81): a mesma
+# flate2 1.1.11 já resolvida no Cargo.lock pela crate `zip`,
+# com o backend puro `zlib-rs` — nenhum download novo.
+flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }

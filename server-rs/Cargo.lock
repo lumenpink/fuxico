@@ -475,6 +475,7 @@ version = "0.1.0-dev.1"
 dependencies = [
  "axum",
  "cara-cracha",
+ "flate2",
  "joaju-planilhas",
  "rand 0.8.8",
  "rusqlite",

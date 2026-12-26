@@ -1,0 +1,603 @@
+/* Dual-Skin Styles for Fuxico Git Repository: Zine Trava (default) vs Acadêmico Depressivo */
+
+:root {
+    --zine-bg: #121113;
+    --zine-surface: #1e1c22;
+    --zine-surface-2: #28252e;
+    --zine-border: #443e52;
+    --zine-text: #f3f0f7;
+    --zine-text-muted: #a39cb2;
+    --zine-pink: #ff2a85;
+    --zine-purple: #9d4edd;
+    --zine-cyan: #05d9e8;
+    --zine-emerald: #00f0b5;
+    --zine-mono: "Space Mono", "JetBrains Mono", Consolas, monospace;
+    --zine-sans: "Work Sans", system-ui, sans-serif;
+
+    --acad-bg: #f7f7f7;
+    --acad-surface: #ffffff;
+    --acad-surface-2: #eeeeee;
+    --acad-border: #cccccc;
+    --acad-text: #222222;
+    --acad-text-muted: #666666;
+    --acad-serif: "Times New Roman", Times, "Computer Modern", Georgia, serif;
+    --acad-mono: "Courier New", Courier, monospace;
+}
+
+* {
+    box-sizing: border-box;
+    margin: 0;
+    padding: 0;
+}
+
+body {
+    font-family: var(--zine-sans);
+    background-color: var(--zine-bg);
+    color: var(--zine-text);
+    min-height: 100vh;
+    display: flex;
+    flex-direction: column;
+    line-height: 1.5;
+}
+
+/* =========================================
+   ZINE THEME (Default)
+   ========================================= */
+body.theme-zine {
+    background-color: var(--zine-bg);
+    color: var(--zine-text);
+}
+
+.theme-zine .repo-header {
+    background: linear-gradient(180deg, #18161b 0%, #121113 100%);
+    border-bottom: 2px solid var(--zine-border);
+    padding: 1.5rem 2rem;
+}
+
+.theme-zine .repo-badge-git {
+    background: #00f0b5;
+    color: #0b291e;
+    font-weight: 800;
+    font-family: var(--zine-mono);
+    padding: 0.2rem 0.5rem;
+    border-radius: 4px;
+    font-size: 0.75rem;
+    letter-spacing: 1px;
+}
+
+.theme-zine .repo-branch-badge {
+    background: var(--zine-surface-2);
+    color: var(--zine-cyan);
+    font-family: var(--zine-mono);
+    padding: 0.2rem 0.6rem;
+    border-radius: 4px;
+    font-size: 0.8rem;
+    border: 1px solid var(--zine-border);
+}
+
+.theme-zine .repo-name {
+    font-family: var(--zine-mono);
+    color: #fff;
+    font-size: 1.6rem;
+    font-weight: 800;
+    text-shadow: 0 0 10px rgba(255, 42, 133, 0.3);
+}
+
+.theme-zine .repo-back-link {
+    color: var(--zine-pink);
+    text-decoration: none;
+    font-family: var(--zine-mono);
+    font-size: 0.9rem;
+    font-weight: 700;
+    margin-right: 0.5rem;
+}
+
+.theme-zine .repo-back-link:hover {
+    text-decoration: underline;
+}
+
+.theme-zine .repo-card {
+    background: var(--zine-surface);
+    border: 1px solid var(--zine-border);
+    border-radius: 8px;
+    margin-bottom: 1.5rem;
+    overflow: hidden;
+    box-shadow: 0 4px 20px rgba(0, 0, 0, 0.4);
+}
+
+.theme-zine .repo-card-header {
+    background: var(--zine-surface-2);
+    border-bottom: 1px solid var(--zine-border);
+    padding: 0.8rem 1.2rem;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+}
+
+.theme-zine .repo-card-title {
+    font-family: var(--zine-mono);
+    font-weight: 700;
+    color: var(--zine-cyan);
+    font-size: 0.95rem;
+}
+
+.theme-zine .repo-clone-wrapper {
+    background: #0d0c0e;
+    border: 1px solid var(--zine-border);
+    border-radius: 6px;
+    display: flex;
+    align-items: center;
+    overflow: hidden;
+    max-width: 650px;
+    margin-top: 0.8rem;
+}
+
+.theme-zine .repo-clone-label {
+    background: var(--zine-surface-2);
+    color: var(--zine-text-muted);
+    font-family: var(--zine-mono);
+    font-size: 0.8rem;
+    padding: 0.5rem 0.8rem;
+    border-right: 1px solid var(--zine-border);
+    user-select: none;
+}
+
+.theme-zine .repo-clone-input {
+    background: transparent;
+    border: none;
+    color: #fff;
+    font-family: var(--zine-mono);
+    font-size: 0.85rem;
+    padding: 0.5rem 0.8rem;
+    flex: 1;
+    outline: none;
+}
+
+.theme-zine .repo-remote-hint {
+    color: var(--zine-text-muted);
+    font-size: 0.8rem;
+    margin-top: 0.4rem;
+}
+
+.theme-zine .repo-remote-hint code {
+    color: var(--zine-emerald);
+    background: rgba(0, 240, 181, 0.1);
+    padding: 0.15rem 0.4rem;
+    border-radius: 4px;
+    font-family: var(--zine-mono);
+}
+
+.theme-zine .repo-btn {
+    background: var(--zine-surface-2);
+    color: var(--zine-text);
+    border: 1px solid var(--zine-border);
+    border-radius: 6px;
+    padding: 0.45rem 0.9rem;
+    font-family: var(--zine-mono);
+    font-size: 0.8rem;
+    font-weight: 700;
+    cursor: pointer;
+    transition: all 0.15s ease;
+    text-decoration: none;
+    display: inline-flex;
+    align-items: center;
+    gap: 0.4rem;
+}
+
+.theme-zine .repo-btn:hover {
+    background: var(--zine-pink);
+    color: #fff;
+    border-color: var(--zine-pink);
+}
+
+.theme-zine .repo-btn-download {
+    background: rgba(0, 240, 181, 0.15);
+    color: var(--zine-emerald);
+    border-color: var(--zine-emerald);
+}
+
+.theme-zine .repo-btn-download:hover {
+    background: var(--zine-emerald);
+    color: #000;
+    border-color: var(--zine-emerald);
+}
+
+.theme-zine .repo-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-family: var(--zine-mono);
+    font-size: 0.85rem;
+}
+
+.theme-zine .repo-table th {
+    text-align: left;
+    padding: 0.6rem 1.2rem;
+    color: var(--zine-text-muted);
+    border-bottom: 1px solid var(--zine-border);
+    font-size: 0.75rem;
+    text-transform: uppercase;
+}
+
+.theme-zine .repo-table td {
+    padding: 0.6rem 1.2rem;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.05);
+}
+
+.theme-zine .repo-file-row:hover td {
+    background: rgba(255, 42, 133, 0.05);
+}
+
+.theme-zine .repo-file-link {
+    color: #fff;
+    text-decoration: none;
+}
+
+.theme-zine .repo-file-link:hover {
+    color: var(--zine-cyan);
+    text-decoration: underline;
+}
+
+.theme-zine .repo-raw-btn {
+    color: var(--zine-text-muted);
+    font-size: 0.75rem;
+    text-decoration: none;
+    padding: 0.15rem 0.4rem;
+    border-radius: 4px;
+    border: 1px solid var(--zine-border);
+}
+
+.theme-zine .repo-raw-btn:hover {
+    color: #fff;
+    background: var(--zine-surface-2);
+}
+
+.theme-zine .repo-commit-item {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding: 0.7rem 1.2rem;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.05);
+    font-size: 0.85rem;
+}
+
+.theme-zine .repo-commit-item:hover {
+    background: rgba(157, 78, 221, 0.08);
+}
+
+.theme-zine .repo-commit-hash {
+    font-family: var(--zine-mono);
+    color: var(--zine-cyan);
+    background: rgba(5, 217, 232, 0.1);
+    padding: 0.15rem 0.45rem;
+    border-radius: 4px;
+    margin-right: 0.6rem;
+    font-size: 0.8rem;
+}
+
+.theme-zine .repo-commit-msg {
+    color: #fff;
+    font-weight: 500;
+}
+
+.theme-zine .repo-commit-author {
+    color: var(--zine-text-muted);
+    margin-right: 0.8rem;
+    font-size: 0.8rem;
+}
+
+.theme-zine .repo-commit-date {
+    color: var(--zine-text-muted);
+    font-family: var(--zine-mono);
+    font-size: 0.75rem;
+}
+
+.theme-zine .repo-code-box {
+    background: #0d0c0e;
+    border: 1px solid var(--zine-border);
+    border-radius: 6px;
+    padding: 1rem;
+    font-family: var(--zine-mono);
+    font-size: 0.85rem;
+    color: #00f0b5;
+    overflow-x: auto;
+    line-height: 1.6;
+}
+
+/* =========================================
+   ACADEMIC DEPRESSIVE THEME (?acad=true)
+   ========================================= */
+body.theme-acad {
+    background-color: var(--acad-bg);
+    color: var(--acad-text);
+    font-family: var(--acad-serif);
+}
+
+.theme-acad .repo-header {
+    background: #ffffff;
+    border-bottom: 2px solid #000;
+    padding: 1.5rem 2rem;
+}
+
+.theme-acad .repo-badge-git {
+    border: 1px solid #000;
+    color: #000;
+    background: transparent;
+    font-family: var(--acad-mono);
+    padding: 0.15rem 0.4rem;
+    font-size: 0.75rem;
+    border-radius: 0;
+}
+
+.theme-acad .repo-branch-badge {
+    border: 1px solid #666;
+    color: #333;
+    background: #f0f0f0;
+    font-family: var(--acad-mono);
+    padding: 0.15rem 0.4rem;
+    font-size: 0.75rem;
+    border-radius: 0;
+}
+
+.theme-acad .repo-name {
+    font-family: var(--acad-serif);
+    color: #000;
+    font-size: 1.8rem;
+    font-weight: 700;
+}
+
+.theme-acad .repo-back-link {
+    color: #000;
+    text-decoration: underline;
+    font-family: var(--acad-mono);
+    font-size: 0.85rem;
+    margin-right: 0.5rem;
+}
+
+.theme-acad .repo-card {
+    background: #ffffff;
+    border: 1px solid #bbb;
+    border-radius: 0;
+    margin-bottom: 1.5rem;
+    box-shadow: none;
+}
+
+.theme-acad .repo-card-header {
+    background: #e8e8e8;
+    border-bottom: 1px solid #bbb;
+    padding: 0.6rem 1rem;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+}
+
+.theme-acad .repo-card-title {
+    font-family: var(--acad-serif);
+    font-weight: 700;
+    color: #000;
+    font-size: 1rem;
+}
+
+.theme-acad .repo-clone-wrapper {
+    background: #f9f9f9;
+    border: 1px solid #999;
+    border-radius: 0;
+    display: flex;
+    align-items: center;
+    max-width: 650px;
+    margin-top: 0.8rem;
+}
+
+.theme-acad .repo-clone-label {
+    background: #e0e0e0;
+    color: #000;
+    font-family: var(--acad-mono);
+    font-size: 0.8rem;
+    padding: 0.4rem 0.6rem;
+    border-right: 1px solid #999;
+}
+
+.theme-acad .repo-clone-input {
+    background: transparent;
+    border: none;
+    color: #000;
+    font-family: var(--acad-mono);
+    font-size: 0.85rem;
+    padding: 0.4rem 0.6rem;
+    flex: 1;
+    outline: none;
+}
+
+.theme-acad .repo-remote-hint {
+    color: #555;
+    font-size: 0.85rem;
+    margin-top: 0.4rem;
+}
+
+.theme-acad .repo-remote-hint code {
+    color: #000;
+    background: #e4e4e4;
+    padding: 0.15rem 0.4rem;
+    border: 1px solid #ccc;
+    font-family: var(--acad-mono);
+}
+
+.theme-acad .repo-btn {
+    background: #f0f0f0;
+    color: #000;
+    border: 1px solid #888;
+    border-radius: 0;
+    padding: 0.35rem 0.7rem;
+    font-family: var(--acad-serif);
+    font-size: 0.85rem;
+    cursor: pointer;
+    text-decoration: none;
+}
+
+.theme-acad .repo-btn:hover {
+    background: #000;
+    color: #fff;
+}
+
+.theme-acad .repo-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-family: var(--acad-serif);
+    font-size: 0.95rem;
+}
+
+.theme-acad .repo-table th {
+    text-align: left;
+    padding: 0.5rem 1rem;
+    color: #000;
+    border-bottom: 2px solid #000;
+}
+
+.theme-acad .repo-table td {
+    padding: 0.5rem 1rem;
+    border-bottom: 1px solid #e0e0e0;
+}
+
+.theme-acad .repo-file-row:hover td {
+    background: #f2f2f2;
+}
+
+.theme-acad .repo-file-link {
+    color: #000;
+    text-decoration: underline;
+}
+
+.theme-acad .repo-raw-btn {
+    color: #444;
+    border: 1px solid #999;
+    padding: 0.1rem 0.3rem;
+    font-family: var(--acad-mono);
+    font-size: 0.75rem;
+    text-decoration: none;
+}
+
+.theme-acad .repo-commit-item {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding: 0.6rem 1rem;
+    border-bottom: 1px solid #e0e0e0;
+}
+
+.theme-acad .repo-commit-hash {
+    font-family: var(--acad-mono);
+    border: 1px solid #999;
+    padding: 0.1rem 0.3rem;
+    margin-right: 0.5rem;
+    font-size: 0.8rem;
+}
+
+.theme-acad .repo-commit-msg {
+    color: #000;
+}
+
+.theme-acad .repo-commit-author {
+    color: #666;
+    margin-right: 0.5rem;
+    font-size: 0.85rem;
+}
+
+.theme-acad .repo-commit-date {
+    color: #666;
+    font-family: var(--acad-mono);
+    font-size: 0.8rem;
+}
+
+.theme-acad .repo-code-box {
+    background: #ffffff;
+    border: 1px solid #999;
+    padding: 0.8rem;
+    font-family: var(--acad-mono);
+    font-size: 0.85rem;
+    color: #000;
+    line-height: 1.5;
+}
+
+/* =========================================
+   COMMON LAYOUT
+   ========================================= */
+.repo-header-top {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 1rem;
+}
+
+.repo-identity {
+    display: flex;
+    align-items: center;
+    gap: 0.6rem;
+    flex-wrap: wrap;
+}
+
+.repo-meta-bar {
+    display: flex;
+    gap: 1.5rem;
+    margin-top: 0.8rem;
+    font-size: 0.85rem;
+    opacity: 0.85;
+}
+
+.repo-main {
+    max-width: 1200px;
+    width: 100%;
+    margin: 1.5rem auto;
+    padding: 0 1.5rem;
+    flex: 1;
+}
+
+.repo-card-body {
+    padding: 1.2rem;
+}
+
+.repo-instructions-block {
+    margin-top: 1rem;
+}
+
+.repo-block-label {
+    font-weight: 700;
+    font-size: 0.85rem;
+    margin-bottom: 0.4rem;
+    opacity: 0.8;
+}
+
+.repo-footer {
+    border-top: 1px solid rgba(255, 255, 255, 0.1);
+    padding: 1.5rem;
+    text-align: center;
+    font-size: 0.8rem;
+    opacity: 0.7;
+    margin-top: auto;
+}
+
+.theme-acad .repo-footer {
+    border-top: 1px solid #ccc;
+    background: #fafafa;
+}
+
+.markdown-content {
+    line-height: 1.6;
+}
+
+.markdown-content h1, .markdown-content h2, .markdown-content h3 {
+    margin-top: 1rem;
+    margin-bottom: 0.5rem;
+}
+
+.markdown-content pre {
+    background: rgba(0, 0, 0, 0.3);
+    padding: 0.8rem;
+    border-radius: 4px;
+    overflow-x: auto;
+    margin: 0.8rem 0;
+}
+
+.theme-acad .markdown-content pre {
+    background: #f4f4f4;
+    border: 1px solid #ddd;
+}

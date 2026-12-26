@@ -2558,12 +2558,38 @@ fn paridade_api_matriz_edicao_e_usuarios() {
         iguais(&p, &r, "items qs");
     }
 
-    // ---------- git: 501 honesto do RS ----------
-    let r = pedido(rs, "POST", "/api/git", mestre, b"");
-    assert_eq!(r.status, 501, "git rs: {}", r.texto());
-    assert_eq!(
-        r.texto(),
-        "501 Not Implemented: rota ainda não portada para o server-rs.\n"
+    // ---------- git: POST /api/git cria e o outro lê (#81) ----------
+    let r = pedido(
+        rs,
+        "POST",
+        "/api/git",
+        &[mestre[0], JSON_CT],
+        br#"{"name":"repo-api-rs","token":"tok-api-rs"}"#,
+    );
+    assert_eq!(r.status, 200, "git rs: {}", r.texto());
+    assert_eq!(r.header("x-token"), "tok-api-rs");
+    let p = pedido(
+        php,
+        "GET",
+        "/repo-api-rs.git/info/refs?service=git-upload-pack",
+        &[CURL],
+        b"",
+    );
+    assert_eq!(p.status, 200, "php anuncia o repo do rs: {}", p.texto());
+    let p = pedido(
+        php,
+        "POST",
+        "/api/git",
+        &[mestre[0], JSON_CT],
+        br#"{"name":"repo-api-php","token":"tok-api-php"}"#,
+    );
+    assert_eq!(p.status, 200, "git php: {}", p.texto());
+    let r = pedido(rs, "GET", "/repo-api-php", &[CURL], b"");
+    assert_eq!(r.status, 200, "rs lê o repo do php: {}", r.texto());
+    assert!(
+        r.texto().contains("Fuxico Git Repository: repo-api-php"),
+        "bruto do repo do php: {}",
+        r.texto()
     );
 
     // ---------- exclusão em massa ----------
@@ -2597,7 +2623,7 @@ fn paridade_api_matriz_edicao_e_usuarios() {
     );
     let restantes = pedido(rs, "GET", "/api/items", mestre, b"");
     assert!(
-        restantes.texto().contains("\"total\":3"),
+        restantes.texto().contains("\"total\":5"),
         "bulk 0 não apaga: {}",
         restantes.texto()
     );
@@ -2611,7 +2637,7 @@ fn paridade_api_matriz_edicao_e_usuarios() {
     );
     assert_eq!(p.status, 200, "bulk alias php: {}", p.texto());
     assert!(
-        p.texto().contains("\"count\":3"),
+        p.texto().contains("\"count\":5"),
         "bulk alias php: {}",
         p.texto()
     );
