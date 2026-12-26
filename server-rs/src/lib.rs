@@ -742,11 +742,7 @@ fn assar_pagina_repo_vazia(
 /// Assa a página do repositório em `files/<slug>.html`, como os
 /// `RepoRenderer::render(...)` + `file_put_contents` do PHP.
 fn assar_pagina_repo(st: &Estado, slug: &str, titulo: &str, criado_em: i64, headers: &HeaderMap) {
-    let repo = st
-        .cfg
-        .data_dir
-        .join("repos")
-        .join(format!("{slug}.git"));
+    let repo = st.cfg.data_dir.join("repos").join(format!("{slug}.git"));
     let meta = git::metadados(&repo);
     let pagina = git::renderizar_pagina(
         &meta,
@@ -876,11 +872,7 @@ fn tratar_git_http(
     headers: &HeaderMap,
     corpo: &[u8],
 ) -> Response {
-    let repo = st
-        .cfg
-        .data_dir
-        .join("repos")
-        .join(format!("{slug}.git"));
+    let repo = st.cfg.data_dir.join("repos").join(format!("{slug}.git"));
     if acao == "info/refs" {
         return git_info_refs(st, slug, &repo, query, headers);
     }
@@ -984,12 +976,7 @@ fn higienizar_slug_git(nome: &str) -> String {
 /// `App::handleGitApi` do PHP: `POST /api/git` cria o repo bare
 /// e o item, assa a página vazia e devolve o JSON pretty com o
 /// X-Token também no cabeçalho `x-token`.
-fn api_git(
-    st: &Arc<Estado>,
-    auth: &Option<Quem>,
-    headers: &HeaderMap,
-    corpo: &[u8],
-) -> Response {
+fn api_git(st: &Arc<Estado>, auth: &Option<Quem>, headers: &HeaderMap, corpo: &[u8]) -> Response {
     let cfg = &st.cfg;
     let dados = CorpoApi::novo(headers, corpo, RegraCorpo::Padrao);
     let nome = valor_string(&dados.campo("name")).or_else(|| valor_string(&dados.campo("slug")));
@@ -1011,10 +998,7 @@ fn api_git(
     let expires =
         valor_texto(&dados.campo("expire")).or_else(|| valor_texto(&dados.campo("expires")));
     let expires_at = proto::parse_expiration(expires.as_deref(), agora());
-    let repo = cfg
-        .data_dir
-        .join("repos")
-        .join(format!("{slug}.git"));
+    let repo = cfg.data_dir.join("repos").join(format!("{slug}.git"));
     if !git::init_bare_repo(&repo) {
         return json_resp(
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -4925,11 +4909,7 @@ async fn fallback(
                 )
                 .into_response();
             }
-            let repo_git = st
-                .cfg
-                .data_dir
-                .join("repos")
-                .join(format!("{slug}.git"));
+            let repo_git = st.cfg.data_dir.join("repos").join(format!("{slug}.git"));
             if acao == "raw" || acao == "r" {
                 let pedido_nome = if partes.len() > 2 {
                     partes[2..].join("/")
@@ -4982,8 +4962,7 @@ async fn fallback(
                 )
                 .into_response();
             }
-            if !((item.tipo == "doc" || item.tipo == "gist" || item.tipo == "git")
-                && acao == "zip")
+            if !((item.tipo == "doc" || item.tipo == "gist" || item.tipo == "git") && acao == "zip")
             {
                 return nao_portada();
             }
@@ -5263,11 +5242,7 @@ async fn fallback(
                     .and_then(|v| v.to_str().ok())
                     .unwrap_or("");
                 let bruto = q.contains_key("raw") || !aceita.contains("text/html");
-                let repo_git = st
-                    .cfg
-                    .data_dir
-                    .join("repos")
-                    .join(format!("{slug}.git"));
+                let repo_git = st.cfg.data_dir.join("repos").join(format!("{slug}.git"));
                 if bruto {
                     let meta = git::metadados(&repo_git);
                     let mut texto = format!(
@@ -6346,5 +6321,71 @@ mod tests {
         assert!(!url_valida(""));
         assert!(!url_valida("http://h "));
         assert!(!url_valida("http://ho st/"));
+    }
+}
+
+#[cfg(test)]
+mod testes_git81 {
+    use super::*;
+
+    #[test]
+    fn base64_alfabeto_completo() {
+        // Os sextetos 62 (`+`) e 63 (`/`) do alfabeto padrão:
+        // sem os dois braços, a decodificação pula os caracteres
+        // e os bytes saem errados.
+        assert_eq!(decodificar_base64("Pj4+"), vec![0x3e, 0x3e, 0x3e]);
+        assert_eq!(decodificar_base64("Pz8/"), vec![0x3f, 0x3f, 0x3f]);
+        assert_eq!(decodificar_base64("+/8="), vec![0xfb, 0xff]);
+        assert_eq!(decodificar_base64("eDpzZWdyZWRv"), b"x:segredo".to_vec());
+        assert_eq!(decodificar_base64(""), Vec::<u8>::new());
+        // Fora do alfabeto é ignorado (o base64_decode sem
+        // estrito do PHP).
+        assert_eq!(decodificar_base64("####"), Vec::<u8>::new());
+    }
+
+    #[test]
+    fn slug_git_preserva_underscore_e_traco() {
+        assert_eq!(higienizar_slug_git("ola_mundo-x y.z"), "ola_mundo-x-y-z");
+        // Byte a byte: cada byte UTF-8 fora de [\w-] vira `-`.
+        assert_eq!(higienizar_slug_git("Acentuação"), "Acentua----o");
+        assert_eq!(higienizar_slug_git(""), "");
+    }
+
+    #[test]
+    fn estrutura_nasce_protegida_e_nao_sobrescreve() {
+        let raiz = std::env::temp_dir().join(format!("fuxico-rs-estrutura-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&raiz);
+        let mut cfg = Config {
+            public_mode: false,
+            max_upload_size: 524_288_000,
+            lang_env: None,
+            auth_tokens: vec![],
+            addr: "127.0.0.1:0".to_string(),
+            data_dir: raiz.clone(),
+            db_path: raiz.join("fuxico.sqlite"),
+            tokens_db_path: raiz.join("fuxico.sqlite"),
+            files_dir: raiz.join("files"),
+            base_url: None,
+            slug_len: 5,
+            secret_slug_len: 16,
+            mocambo_secret: String::new(),
+            mocambo_stream_base: String::new(),
+            joaju_url: "http://joaju:3000".to_string(),
+        };
+        cfg.data_dir = raiz.clone();
+        garantir_estrutura(&cfg);
+        for dir in [raiz.clone(), raiz.join("files"), raiz.join("repos")] {
+            let ht = std::fs::read_to_string(dir.join(".htaccess")).unwrap();
+            assert!(ht.contains("Require all denied"), ".htaccess: {ht}");
+            let idx = std::fs::read_to_string(dir.join("index.html")).unwrap();
+            assert!(idx.contains("403 Forbidden"), "index: {idx}");
+        }
+        // O protectDirectory do PHP só escreve quando falta:
+        // conteúdo existente fica.
+        let alvo = raiz.join("repos").join("index.html");
+        std::fs::write(&alvo, "meu").unwrap();
+        garantir_estrutura(&cfg);
+        assert_eq!(std::fs::read_to_string(&alvo).unwrap(), "meu");
+        let _ = std::fs::remove_dir_all(&raiz);
     }
 }

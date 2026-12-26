@@ -241,7 +241,10 @@ fn analisar_linha_arvore(linha: &str) -> Option<(i64, String)> {
 /// `^readme(\.md|\.markdown|\.txt)?$`i sobre o nome-base.
 fn eh_readme(base: &str) -> bool {
     let b = base.to_ascii_lowercase();
-    matches!(b.as_str(), "readme" | "readme.md" | "readme.markdown" | "readme.txt")
+    matches!(
+        b.as_str(),
+        "readme" | "readme.md" | "readme.markdown" | "readme.txt"
+    )
 }
 
 /// Soma recursiva dos tamanhos dos arquivos do repo — o
@@ -610,7 +613,8 @@ pub fn renderizar_pagina(meta: &MetadadosRepo, opcoes: &OpcoesRepo) -> String {
         String::new()
     };
 
-    let secoes = format!("        {vazio}\n        {leia}\n        {arquivos_html}\n        {commits_html}");
+    let secoes =
+        format!("        {vazio}\n        {leia}\n        {arquivos_html}\n        {commits_html}");
     PAGINA_REPO
         .replace("FXESTILOS9", ESTILOS_REPO)
         .replace("FXSECOES9", &secoes)
@@ -623,4 +627,167 @@ pub fn renderizar_pagina(meta: &MetadadosRepo, opcoes: &OpcoesRepo) -> String {
         .replace("FKB9", &kb_total)
         .replace("FXDATA9", &data)
         .replace("FXTEMA9", tema)
+}
+
+#[cfg(test)]
+mod testes_git81 {
+    use super::*;
+
+    #[test]
+    fn linha_arvore_casos() {
+        // Linha comum do `ls-tree -r -l`.
+        assert_eq!(
+            analisar_linha_arvore("100644 blob 0123abcd 34\tREADME.md"),
+            Some((34, "README.md".to_string()))
+        );
+        // Tamanho `-` (gitlink/submódulo) vira 0.
+        assert_eq!(
+            analisar_linha_arvore("160000 commit 0123abcd -\tsub"),
+            Some((0, "sub".to_string()))
+        );
+        // Caminho com espaços é o resto da linha.
+        assert_eq!(
+            analisar_linha_arvore("100644 blob 0123abcd 5\tmeu arquivo.txt"),
+            Some((5, "meu arquivo.txt".to_string()))
+        );
+        // Sem a tabulação e o caminho, não casa — e o scanner
+        // para no fim da linha sem sair dela.
+        assert_eq!(analisar_linha_arvore("100644 blob 0123abcd 34"), None);
+        assert_eq!(analisar_linha_arvore("100644 blob 0123abcd 34\t"), None);
+        assert_eq!(analisar_linha_arvore("xyz"), None);
+        assert_eq!(analisar_linha_arvore(""), None);
+    }
+
+    #[test]
+    fn readme_casos() {
+        assert!(eh_readme("README"));
+        assert!(eh_readme("readme.md"));
+        assert!(eh_readme("ReadMe.TXT"));
+        assert!(eh_readme("README.markdown"));
+        assert!(!eh_readme("leiame.md"));
+        assert!(!eh_readme("xreadme.md"));
+        assert!(!eh_readme("readme.rs"));
+        assert!(!eh_readme("README.bak"));
+    }
+
+    #[test]
+    fn icones_por_extensao() {
+        // O mapa inteiro do `getFileIcon` do PHP, extensão a
+        // extensão — apagar um braço muda o ícone pra 📄.
+        let casos: &[(&str, &str)] = &[
+            ("php", "🐘"),
+            ("rs", "🦀"),
+            ("go", "🐹"),
+            ("py", "🐍"),
+            ("js", "🟨"),
+            ("mjs", "🟨"),
+            ("cjs", "🟨"),
+            ("ts", "🔷"),
+            ("mts", "🔷"),
+            ("cts", "🔷"),
+            ("html", "🌐"),
+            ("htm", "🌐"),
+            ("css", "🎨"),
+            ("scss", "🎨"),
+            ("sass", "🎨"),
+            ("json", "📋"),
+            ("md", "📝"),
+            ("markdown", "📝"),
+            ("sh", "💻"),
+            ("bash", "💻"),
+            ("zsh", "💻"),
+            ("c", "⚙️"),
+            ("h", "⚙️"),
+            ("cpp", "⚙️"),
+            ("hpp", "⚙️"),
+            ("sql", "🗄️"),
+            ("yml", "⚙️"),
+            ("yaml", "⚙️"),
+            ("toml", "⚙️"),
+            ("png", "🖼️"),
+            ("jpg", "🖼️"),
+            ("jpeg", "🖼️"),
+            ("gif", "🖼️"),
+            ("svg", "🖼️"),
+            ("webp", "🖼️"),
+            ("zip", "📦"),
+            ("tar", "📦"),
+            ("gz", "📦"),
+            ("txt", "📄"),
+            ("", "📄"),
+        ];
+        for (ext, icone) in casos {
+            assert_eq!(icone_arquivo(ext), *icone, "extensão {ext}");
+        }
+        // E a extração da extensão como o pathinfo do PHP.
+        assert_eq!(extensao("src/Main.RS"), "rs");
+        assert_eq!(extensao("README"), "");
+        assert_eq!(extensao("a/b/c.tar.gz"), "gz");
+    }
+
+    #[test]
+    fn pagina_titulo_e_urls_sem_base() {
+        let mut opcoes = OpcoesRepo {
+            titulo: Some(String::new()),
+            slug: Some("repo".to_string()),
+            tema_padrao: None,
+            criado_em: Some(1_700_000_000),
+            base_url: None,
+        };
+        let pagina = renderizar_pagina(&MetadadosRepo::vazio(), &opcoes);
+        // Título vazio cai pro slug (o `'' → slug` do render).
+        assert!(
+            pagina.contains("<title>repo · Repositório Git · Fuxico</title>"),
+            "título devia ser o slug"
+        );
+        // Sem base, a URL de clone é "<slug>.git" — sem a barra
+        // da base vazia — e a do ZIP é "#" (o botão mora no
+        // cartão de arquivos, que pede commits).
+        assert!(
+            pagina.contains("git remote add origin repo.git"),
+            "clone sem base"
+        );
+        let mut meta = MetadadosRepo::vazio();
+        meta.tem_commits = true;
+        meta.total_commits = 1;
+        meta.arquivos = vec![ArquivoRepo {
+            nome: "a.txt".to_string(),
+            tamanho: 2,
+        }];
+        let pagina = renderizar_pagina(&meta, &opcoes);
+        assert!(pagina.contains("href=\"#\""), "zip sem base é #");
+        assert!(!pagina.contains("/repo/zip"), "zip sem base é #");
+        // Com base, as duas URLs ganham o prefixo (o clone no
+        // cartão de setup do repo vazio; o ZIP no de arquivos).
+        opcoes.base_url = Some("http://paridade.local".to_string());
+        let pagina = renderizar_pagina(&MetadadosRepo::vazio(), &opcoes);
+        assert!(pagina.contains("git remote add origin http://paridade.local/repo.git"));
+        let pagina = renderizar_pagina(&meta, &opcoes);
+        assert!(pagina.contains("http://paridade.local/repo/zip"));
+    }
+
+    #[test]
+    fn pagina_sem_criado_em_usa_agora() {
+        // O `?? time()` do render do PHP: sem `criado_em`, a
+        // data da página é a de agora — nunca a época 0.
+        let opcoes = OpcoesRepo {
+            titulo: Some("repo".to_string()),
+            slug: Some("repo".to_string()),
+            tema_padrao: None,
+            criado_em: None,
+            base_url: Some("http://paridade.local".to_string()),
+        };
+        let pagina = renderizar_pagina(&MetadadosRepo::vazio(), &opcoes);
+        let agora = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0);
+        let hoje = &markdown::formatar_data(agora)[..10];
+        let ontem = &markdown::formatar_data(agora - 2)[..10];
+        assert!(
+            pagina.contains(hoje) || pagina.contains(ontem),
+            "página sem criado_em devia trazer a data de agora"
+        );
+        assert!(!pagina.contains("1970-01-01"), "data caiu na época 0");
+    }
 }

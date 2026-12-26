@@ -263,7 +263,8 @@ fn iguais(php: &Resp, rs: &Resp, rotulo: &str) {
         php.status, rs.status
     );
     assert_eq!(
-        rs.body, php.body,
+        rs.body,
+        php.body,
         "{rotulo}: corpo\nphp: {}\nrs:  {}",
         php.texto(),
         rs.texto()
@@ -324,11 +325,7 @@ fn url_git(porta: u16, slug: &str, senha: Option<&str>) -> String {
 }
 
 fn clonar(url: &str, destino: &Path, home: &Path) -> bool {
-    let (ok, _) = git(
-        home,
-        home,
-        &["clone", url, destino.to_str().unwrap()],
-    );
+    let (ok, _) = git(home, home, &["clone", url, destino.to_str().unwrap()]);
     ok && destino.join(".git").is_dir()
 }
 
@@ -349,8 +346,16 @@ fn basic(senha: &str) -> String {
         let num = ((v[0] as u32) << 16) | ((v[1] as u32) << 8) | v[2] as u32;
         out.push(ALF[(num >> 18) as usize & 63] as char);
         out.push(ALF[(num >> 12) as usize & 63] as char);
-        out.push(if n > 1 { ALF[(num >> 6) as usize & 63] as char } else { '=' });
-        out.push(if n > 2 { ALF[num as usize & 63] as char } else { '=' });
+        out.push(if n > 1 {
+            ALF[(num >> 6) as usize & 63] as char
+        } else {
+            '='
+        });
+        out.push(if n > 2 {
+            ALF[num as usize & 63] as char
+        } else {
+            '='
+        });
     }
     format!("Basic {out}")
 }
@@ -461,24 +466,53 @@ fn api_git_cria_conflito_e_cruza() {
 
     // Formulário urlencoded também cria (o $_POST do PHP).
     let form = &[("Content-Type", "application/x-www-form-urlencoded"), AUTH];
-    let r = pedido(rs, "POST", "/api/git", form, b"name=formrepo&token=tok-form");
+    let r = pedido(
+        rs,
+        "POST",
+        "/api/git",
+        form,
+        b"name=formrepo&token=tok-form",
+    );
     assert_eq!(r.status, 200, "form rs: {}", r.texto());
-    assert!(r.texto().contains("\"slug\": \"formrepo\""), "slug do form: {}", r.texto());
-    let p = pedido(php, "POST", "/api/git", form, b"name=outro+nome&token=tok-form2");
+    assert!(
+        r.texto().contains("\"slug\": \"formrepo\""),
+        "slug do form: {}",
+        r.texto()
+    );
+    let p = pedido(
+        php,
+        "POST",
+        "/api/git",
+        form,
+        b"name=outro+nome&token=tok-form2",
+    );
     assert_eq!(p.status, 200, "form php: {}", p.texto());
-    assert!(p.texto().contains("\"slug\": \"outro-nome\""), "slug do form php: {}", p.texto());
+    assert!(
+        p.texto().contains("\"slug\": \"outro-nome\""),
+        "slug do form php: {}",
+        p.texto()
+    );
 
     // Slug tomado: o 409 exato, nos dois sentidos.
     let p = cria_repo_api(php, "Meu Repo!", "tanto-faz");
     let r = cria_repo_api(rs, "repo-php", "tanto-faz");
     for (quem, resp) in [("php", &p), ("rs", &r)] {
         assert_eq!(resp.status, 409, "409 {quem}: {}", resp.texto());
-        assert_eq!(resp.texto(), "{\"error\":\"Slug already exists or is invalid\"}");
+        assert_eq!(
+            resp.texto(),
+            "{\"error\":\"Slug already exists or is invalid\"}"
+        );
         assert_eq!(resp.header("content-type"), "application/json");
     }
 
     // Nome vazio: slug gerado; token dado volta no header e no corpo.
-    let r = pedido(rs, "POST", "/api/git", &[AUTH, JSON_CT], br#"{"token":"tok-gerado"}"#);
+    let r = pedido(
+        rs,
+        "POST",
+        "/api/git",
+        &[AUTH, JSON_CT],
+        br#"{"token":"tok-gerado"}"#,
+    );
     assert_eq!(r.status, 200, "gerado rs: {}", r.texto());
     assert_eq!(r.header("x-token"), "tok-gerado");
     let slug_gerado = r
@@ -489,6 +523,98 @@ fn api_git_cria_conflito_e_cruza() {
         .unwrap_or("")
         .to_string();
     assert!(!slug_gerado.is_empty(), "slug gerado presente");
+
+    // Nome presente mas vazio também gera slug (a guarda é
+    // `!empty`, não a presença do campo) — nos dois.
+    for porta in [php, rs] {
+        let r = pedido(
+            porta,
+            "POST",
+            "/api/git",
+            &[AUTH, JSON_CT],
+            br#"{"name":"","token":"tok-vazio"}"#,
+        );
+        assert_eq!(r.status, 200, "nome vazio: {}", r.texto());
+        assert!(
+            !r.texto().contains("\"slug\": \"\""),
+            "slug gerado com nome vazio: {}",
+            r.texto()
+        );
+    }
+
+    // Token presente mas vazio gera um token novo de 32 hex,
+    // nos dois.
+    for (porta, nome) in [(php, "sem-token-php"), (rs, "sem-token-rs")] {
+        let corpo = format!("{{\"name\":\"{nome}\",\"token\":\"\"}}");
+        let r = pedido(
+            porta,
+            "POST",
+            "/api/git",
+            &[AUTH, JSON_CT],
+            corpo.as_bytes(),
+        );
+        assert_eq!(r.status, 200, "token vazio: {}", r.texto());
+        let tok = r.header("x-token");
+        assert!(
+            tok.len() == 32 && tok.bytes().all(|b| b.is_ascii_hexdigit()),
+            "x-token gerado: {tok}"
+        );
+        // O outro servidor encontra o slug tomado.
+        let outro = if porta == php { rs } else { php };
+        let r2 = pedido(
+            outro,
+            "POST",
+            "/api/git",
+            &[AUTH, JSON_CT],
+            corpo.as_bytes(),
+        );
+        assert_eq!(r2.status, 409, "slug tomado no outro: {}", r2.texto());
+    }
+
+    // Nome com espaço, underscore e hífen: o slug troca só o
+    // espaço; o `original_name` cru aparece no nome do ZIP e no
+    // título do rebake.
+    let r = pedido(
+        rs,
+        "POST",
+        "/api/git",
+        &[AUTH, JSON_CT],
+        br#"{"name":"Meu_Repo-X Y","token":"tok-nome"}"#,
+    );
+    assert_eq!(r.status, 200, "cria nome composto: {}", r.texto());
+    assert!(
+        r.texto().contains("\"slug\": \"Meu_Repo-X-Y\""),
+        "slug composto: {}",
+        r.texto()
+    );
+    let trabalho_a = dir_teste("api-work");
+    let local_a = repo_local(&trabalho_a, "local");
+    commit(&local_a, &trabalho_a, "a.txt", b"a\n", "arquivo a");
+    assert!(
+        empurrar(
+            &local_a,
+            &trabalho_a,
+            &url_git(rs, "Meu_Repo-X-Y", Some("tok-nome"))
+        ),
+        "push do nome composto"
+    );
+    for porta in [php, rs] {
+        let z = pedido(porta, "GET", "/Meu_Repo-X-Y/zip", &[CURL], b"");
+        assert_eq!(z.status, 200, "zip composto: {}", z.texto());
+        assert_eq!(
+            z.header("content-disposition"),
+            "attachment; filename=\"Meu_Repo-X_Y.zip\"",
+            "nome do zip a partir do original_name"
+        );
+    }
+    let assado_a = dados.join("files").join("Meu_Repo-X-Y.html");
+    std::fs::remove_file(&assado_a).unwrap();
+    let pagina_a = pedido(rs, "GET", "/Meu_Repo-X-Y", NAVEGADOR, b"");
+    assert!(
+        pagina_a.texto().contains("Meu_Repo-X Y"),
+        "título do rebake é o original_name: {}",
+        pagina_a.texto()
+    );
 
     // Com expires: expires_at é o parseExpiration do PHP (~1h).
     let antes = std::time::SystemTime::now()
@@ -521,7 +647,8 @@ fn api_git_cria_conflito_e_cruza() {
         iguais(&p, &r, "bruto cruzado");
         assert_eq!(r.status, 200, "bruto {slug}: {}", r.texto());
         assert!(
-            r.texto().starts_with(&format!("Fuxico Git Repository: {slug}\n")),
+            r.texto()
+                .starts_with(&format!("Fuxico Git Repository: {slug}\n")),
             "bruto {slug}: {}",
             r.texto()
         );
@@ -532,7 +659,11 @@ fn api_git_cria_conflito_e_cruza() {
     let p = pedido(php, "GET", "/repo-php", NAVEGADOR, b"");
     let r = pedido(rs, "GET", "/repo-php", NAVEGADOR, b"");
     iguais(&p, &r, "página vazia cruzada");
-    assert!(r.texto().contains("Repositório Vazio"), "página vazia: {}", r.texto());
+    assert!(
+        r.texto().contains("Repositório Vazio"),
+        "página vazia: {}",
+        r.texto()
+    );
     let assado = dados.join("files").join("repo-php.html");
     assert!(assado.is_file(), "assado existe");
     let corpo_assado = std::fs::read(&assado).unwrap();
@@ -566,11 +697,26 @@ fn protocolo_anuncios_rpc_e_recusas() {
 
     // info/refs de upload-pack: aberto, byte a byte, com os
     // cabeçalhos de cache do PHP.
-    let p = pedido(php, "GET", "/fluxo.git/info/refs?service=git-upload-pack", &[CURL], b"");
-    let r = pedido(rs, "GET", "/fluxo.git/info/refs?service=git-upload-pack", &[CURL], b"");
+    let p = pedido(
+        php,
+        "GET",
+        "/fluxo.git/info/refs?service=git-upload-pack",
+        &[CURL],
+        b"",
+    );
+    let r = pedido(
+        rs,
+        "GET",
+        "/fluxo.git/info/refs?service=git-upload-pack",
+        &[CURL],
+        b"",
+    );
     iguais(&p, &r, "info/refs upload-pack");
     assert_eq!(r.status, 200);
-    assert_eq!(r.header("content-type"), "application/x-git-upload-pack-advertisement");
+    assert_eq!(
+        r.header("content-type"),
+        "application/x-git-upload-pack-advertisement"
+    );
     assert_eq!(
         r.header("cache-control"),
         "no-cache, no-store, max-age=0, must-revalidate"
@@ -578,35 +724,89 @@ fn protocolo_anuncios_rpc_e_recusas() {
     assert_eq!(r.header("pragma"), "no-cache");
     assert_eq!(r.header("expires"), "Fri, 01 Jan 1980 00:00:00 GMT");
     // Sem o sufixo .git também casa (a regex o torna opcional).
-    let r2 = pedido(rs, "GET", "/fluxo/info/refs?service=git-upload-pack", &[CURL], b"");
+    let r2 = pedido(
+        rs,
+        "GET",
+        "/fluxo/info/refs?service=git-upload-pack",
+        &[CURL],
+        b"",
+    );
     assert_eq!(r2.body, r.body, "info/refs sem .git");
 
     // Repo ausente no upload-pack: 404 exato. No receive-pack,
     // repo ausente é o caminho do push-to-create: sem token, a
     // recusa de criação (o teste do push-to-create cobre o resto).
-    let p = pedido(php, "GET", "/nada.git/info/refs?service=git-upload-pack", &[CURL], b"");
-    let r = pedido(rs, "GET", "/nada.git/info/refs?service=git-upload-pack", &[CURL], b"");
+    let p = pedido(
+        php,
+        "GET",
+        "/nada.git/info/refs?service=git-upload-pack",
+        &[CURL],
+        b"",
+    );
+    let r = pedido(
+        rs,
+        "GET",
+        "/nada.git/info/refs?service=git-upload-pack",
+        &[CURL],
+        b"",
+    );
     iguais(&p, &r, "info/refs ausente upload");
     assert_eq!(r.status, 404);
     assert_eq!(r.texto(), "Repository not found\n");
-    let p = pedido(php, "GET", "/nada.git/info/refs?service=git-receive-pack", &[CURL], b"");
-    let r = pedido(rs, "GET", "/nada.git/info/refs?service=git-receive-pack", &[CURL], b"");
+    let p = pedido(
+        php,
+        "GET",
+        "/nada.git/info/refs?service=git-receive-pack",
+        &[CURL],
+        b"",
+    );
+    let r = pedido(
+        rs,
+        "GET",
+        "/nada.git/info/refs?service=git-receive-pack",
+        &[CURL],
+        b"",
+    );
     iguais(&p, &r, "info/refs ausente receive");
     assert_eq!(r.status, 401);
     assert_eq!(r.texto(), "Authentication required to create repository\n");
 
     // Serviço inválido ou ausente: 400 exato.
     for qs in ["service=banana", "service=", "outra=1"] {
-        let p = pedido(php, "GET", &format!("/fluxo.git/info/refs?{qs}"), &[CURL], b"");
-        let r = pedido(rs, "GET", &format!("/fluxo.git/info/refs?{qs}"), &[CURL], b"");
+        let p = pedido(
+            php,
+            "GET",
+            &format!("/fluxo.git/info/refs?{qs}"),
+            &[CURL],
+            b"",
+        );
+        let r = pedido(
+            rs,
+            "GET",
+            &format!("/fluxo.git/info/refs?{qs}"),
+            &[CURL],
+            b"",
+        );
         iguais(&p, &r, "info/refs serviço inválido");
         assert_eq!(r.status, 400);
         assert_eq!(r.texto(), "Invalid git service\n");
     }
 
     // receive-pack sem credencial: 401 com o desafio Basic.
-    let p = pedido(php, "GET", "/fluxo.git/info/refs?service=git-receive-pack", &[CURL], b"");
-    let r = pedido(rs, "GET", "/fluxo.git/info/refs?service=git-receive-pack", &[CURL], b"");
+    let p = pedido(
+        php,
+        "GET",
+        "/fluxo.git/info/refs?service=git-receive-pack",
+        &[CURL],
+        b"",
+    );
+    let r = pedido(
+        rs,
+        "GET",
+        "/fluxo.git/info/refs?service=git-receive-pack",
+        &[CURL],
+        b"",
+    );
     iguais(&p, &r, "receive info/refs sem credencial");
     assert_eq!(r.status, 401);
     assert_eq!(r.header("www-authenticate"), "Basic realm=\"Fuxico Git\"");
@@ -614,19 +814,52 @@ fn protocolo_anuncios_rpc_e_recusas() {
 
     // Com a senha errada: 401 idem. Com o x-token: 200 e anúncio.
     let errada = basic("senha-errada");
-    let p = pedido(php, "GET", "/fluxo.git/info/refs?service=git-receive-pack", &[("Authorization", errada.as_str())], b"");
-    let r = pedido(rs, "GET", "/fluxo.git/info/refs?service=git-receive-pack", &[("Authorization", errada.as_str())], b"");
+    let p = pedido(
+        php,
+        "GET",
+        "/fluxo.git/info/refs?service=git-receive-pack",
+        &[("Authorization", errada.as_str())],
+        b"",
+    );
+    let r = pedido(
+        rs,
+        "GET",
+        "/fluxo.git/info/refs?service=git-receive-pack",
+        &[("Authorization", errada.as_str())],
+        b"",
+    );
     iguais(&p, &r, "receive info/refs senha errada");
     assert_eq!(r.status, 401);
     let certa = basic("segredo-fluxo");
-    let p = pedido(php, "GET", "/fluxo.git/info/refs?service=git-receive-pack", &[("Authorization", certa.as_str())], b"");
-    let r = pedido(rs, "GET", "/fluxo.git/info/refs?service=git-receive-pack", &[("Authorization", certa.as_str())], b"");
+    let p = pedido(
+        php,
+        "GET",
+        "/fluxo.git/info/refs?service=git-receive-pack",
+        &[("Authorization", certa.as_str())],
+        b"",
+    );
+    let r = pedido(
+        rs,
+        "GET",
+        "/fluxo.git/info/refs?service=git-receive-pack",
+        &[("Authorization", certa.as_str())],
+        b"",
+    );
     iguais(&p, &r, "receive info/refs com x-token");
     assert_eq!(r.status, 200);
-    assert_eq!(r.header("content-type"), "application/x-git-receive-pack-advertisement");
+    assert_eq!(
+        r.header("content-type"),
+        "application/x-git-receive-pack-advertisement"
+    );
     // A ficha mestre como senha também é admin (resolveAuth).
     let mestre = basic(FICHA);
-    let r = pedido(rs, "GET", "/fluxo.git/info/refs?service=git-receive-pack", &[("Authorization", mestre.as_str())], b"");
+    let r = pedido(
+        rs,
+        "GET",
+        "/fluxo.git/info/refs?service=git-receive-pack",
+        &[("Authorization", mestre.as_str())],
+        b"",
+    );
     assert_eq!(r.status, 200, "receive info/refs com ficha mestre");
 
     // Métodos errados nas ações RPC: 405 exato.
@@ -652,8 +885,20 @@ fn protocolo_anuncios_rpc_e_recusas() {
 
     // POST git-receive-pack como admin para repo sem item: o RPC
     // responde o 404 do repo ausente.
-    let p = pedido(php, "POST", "/fantasma.git/git-receive-pack", &[("Authorization", mestre.as_str())], b"");
-    let r = pedido(rs, "POST", "/fantasma.git/git-receive-pack", &[("Authorization", mestre.as_str())], b"");
+    let p = pedido(
+        php,
+        "POST",
+        "/fantasma.git/git-receive-pack",
+        &[("Authorization", mestre.as_str())],
+        b"",
+    );
+    let r = pedido(
+        rs,
+        "POST",
+        "/fantasma.git/git-receive-pack",
+        &[("Authorization", mestre.as_str())],
+        b"",
+    );
     iguais(&p, &r, "receive-pack admin sem repo");
     assert_eq!(r.status, 404);
     assert_eq!(r.texto(), "Repository not found\n");
@@ -666,11 +911,26 @@ fn protocolo_anuncios_rpc_e_recusas() {
 
     // POST git-upload-pack com lixo: 200 com a saída do git (o
     // stderr é descartado), igual nos dois.
-    let p = pedido(php, "POST", "/fluxo.git/git-upload-pack", &[CURL], b"lixo-sem-protocolo");
-    let r = pedido(rs, "POST", "/fluxo.git/git-upload-pack", &[CURL], b"lixo-sem-protocolo");
+    let p = pedido(
+        php,
+        "POST",
+        "/fluxo.git/git-upload-pack",
+        &[CURL],
+        b"lixo-sem-protocolo",
+    );
+    let r = pedido(
+        rs,
+        "POST",
+        "/fluxo.git/git-upload-pack",
+        &[CURL],
+        b"lixo-sem-protocolo",
+    );
     iguais(&p, &r, "upload-pack lixo");
     assert_eq!(r.status, 200);
-    assert_eq!(r.header("content-type"), "application/x-git-upload-pack-result");
+    assert_eq!(
+        r.header("content-type"),
+        "application/x-git-upload-pack-result"
+    );
 }
 
 // ---------- 3. Clone e push reais ----------
@@ -693,21 +953,39 @@ fn clone_push_reais_cruzados() {
     // Fuxico manda fazer.
     let local = trabalho.join("local");
     assert!(
-        clonar(&url_git(rs, "fluxo", Some("segredo-fluxo")), &local, &trabalho),
+        clonar(
+            &url_git(rs, "fluxo", Some("segredo-fluxo")),
+            &local,
+            &trabalho
+        ),
         "clone vazio pelo RS"
     );
     git_ok(&local, &trabalho, &["branch", "-M", "main"]);
-    commit(&local, &trabalho, "README.md", b"# Fluxo\n\nreadme do fluxo\n", "primeiro commit");
+    commit(
+        &local,
+        &trabalho,
+        "README.md",
+        b"# Fluxo\n\nreadme do fluxo\n",
+        "primeiro commit",
+    );
     commit(&local, &trabalho, "codigo.rs", b"fn main() {}\n", "código");
     assert!(
-        empurrar(&local, &trabalho, &url_git(rs, "fluxo", Some("segredo-fluxo"))),
+        empurrar(
+            &local,
+            &trabalho,
+            &url_git(rs, "fluxo", Some("segredo-fluxo"))
+        ),
         "push pelo RS com o x-token"
     );
 
     // Clone pelo PHP lê os commits empurrados pelo RS.
     let do_php = trabalho.join("do-php");
     assert!(
-        clonar(&url_git(php, "fluxo", Some("segredo-fluxo")), &do_php, &trabalho),
+        clonar(
+            &url_git(php, "fluxo", Some("segredo-fluxo")),
+            &do_php,
+            &trabalho
+        ),
         "clone pelo PHP"
     );
     assert_eq!(
@@ -715,20 +993,40 @@ fn clone_push_reais_cruzados() {
         b"# Fluxo\n\nreadme do fluxo\n"
     );
     let log = git_ok(&do_php, &trabalho, &["log", "--oneline"]);
-    assert!(log.contains("primeiro commit") && log.contains("código"), "log: {log}");
+    assert!(
+        log.contains("primeiro commit") && log.contains("código"),
+        "log: {log}"
+    );
 
     // Segundo commit empurrado pelo PHP; clone pelo RS o lê.
-    commit(&do_php, &trabalho, "notas.txt", "anotação\n".as_bytes(), "notas");
+    commit(
+        &do_php,
+        &trabalho,
+        "notas.txt",
+        "anotação\n".as_bytes(),
+        "notas",
+    );
     assert!(
-        empurrar(&do_php, &trabalho, &url_git(php, "fluxo", Some("segredo-fluxo"))),
+        empurrar(
+            &do_php,
+            &trabalho,
+            &url_git(php, "fluxo", Some("segredo-fluxo"))
+        ),
         "push pelo PHP com o x-token"
     );
     let do_rs = trabalho.join("do-rs");
     assert!(
-        clonar(&url_git(rs, "fluxo", Some("segredo-fluxo")), &do_rs, &trabalho),
+        clonar(
+            &url_git(rs, "fluxo", Some("segredo-fluxo")),
+            &do_rs,
+            &trabalho
+        ),
         "clone pelo RS depois do push no PHP"
     );
-    assert_eq!(std::fs::read(do_rs.join("notas.txt")).unwrap(), "anotação\n".as_bytes());
+    assert_eq!(
+        std::fs::read(do_rs.join("notas.txt")).unwrap(),
+        "anotação\n".as_bytes()
+    );
 
     // Recusas: sem credencial e com a senha errada, o push não entra.
     commit(&do_rs, &trabalho, "invasao.txt", b"x\n", "invasão");
@@ -737,16 +1035,28 @@ fn clone_push_reais_cruzados() {
         "push sem credencial recusado"
     );
     assert!(
-        !empurrar(&do_rs, &trabalho, &url_git(rs, "fluxo", Some("senha-errada"))),
+        !empurrar(
+            &do_rs,
+            &trabalho,
+            &url_git(rs, "fluxo", Some("senha-errada"))
+        ),
         "push com senha errada recusado"
     );
     assert!(
-        !empurrar(&do_rs, &trabalho, &url_git(php, "fluxo", Some("senha-errada"))),
+        !empurrar(
+            &do_rs,
+            &trabalho,
+            &url_git(php, "fluxo", Some("senha-errada"))
+        ),
         "push com senha errada recusado no PHP"
     );
     // E o clone seguinte confirma: nada da invasão entrou.
     let limpo = trabalho.join("limpo");
-    assert!(clonar(&url_git(php, "fluxo", Some("segredo-fluxo")), &limpo, &trabalho));
+    assert!(clonar(
+        &url_git(php, "fluxo", Some("segredo-fluxo")),
+        &limpo,
+        &trabalho
+    ));
     assert!(!limpo.join("invasao.txt").exists(), "invasão fora do repo");
 
     // RPC com want válido, cru e com gzip: a mesma resposta.
@@ -761,8 +1071,20 @@ fn clone_push_reais_cruzados() {
         )),
         pkt("done\n")
     );
-    let p = pedido(php, "POST", "/fluxo.git/git-upload-pack", &[CURL], corpo_rpc.as_bytes());
-    let r = pedido(rs, "POST", "/fluxo.git/git-upload-pack", &[CURL], corpo_rpc.as_bytes());
+    let p = pedido(
+        php,
+        "POST",
+        "/fluxo.git/git-upload-pack",
+        &[CURL],
+        corpo_rpc.as_bytes(),
+    );
+    let r = pedido(
+        rs,
+        "POST",
+        "/fluxo.git/git-upload-pack",
+        &[CURL],
+        corpo_rpc.as_bytes(),
+    );
     assert_eq!(r.status, p.status, "want válido: status");
     assert_eq!(r.status, 200);
     assert_eq!(
@@ -786,7 +1108,11 @@ fn clone_push_reais_cruzados() {
             .stdout(Stdio::piped())
             .spawn()
             .unwrap();
-        cmd.stdin.as_mut().unwrap().write_all(corpo_rpc.as_bytes()).unwrap();
+        cmd.stdin
+            .as_mut()
+            .unwrap()
+            .write_all(corpo_rpc.as_bytes())
+            .unwrap();
         let out = cmd.wait_with_output().unwrap();
         assert!(out.status.success());
         out.stdout
@@ -819,8 +1145,20 @@ fn push_to_create_privado_e_publico() {
     let (php, rs, _g) = sobe_par(&dados, false);
 
     // Sem token: a recusa de criação, igual nos dois.
-    let p = pedido(php, "GET", "/orfao.git/info/refs?service=git-receive-pack", &[CURL], b"");
-    let r = pedido(rs, "GET", "/orfao.git/info/refs?service=git-receive-pack", &[CURL], b"");
+    let p = pedido(
+        php,
+        "GET",
+        "/orfao.git/info/refs?service=git-receive-pack",
+        &[CURL],
+        b"",
+    );
+    let r = pedido(
+        rs,
+        "GET",
+        "/orfao.git/info/refs?service=git-receive-pack",
+        &[CURL],
+        b"",
+    );
     iguais(&p, &r, "push-to-create sem token");
     assert_eq!(r.status, 401);
     assert_eq!(r.texto(), "Authentication required to create repository\n");
@@ -829,8 +1167,20 @@ fn push_to_create_privado_e_publico() {
     // Token que não resolve (nem mestre, nem usuária): em modo
     // privado, 401 Unauthorized sem desafio.
     let qualquer = basic("token-qualquer");
-    let p = pedido(php, "GET", "/orfao.git/info/refs?service=git-receive-pack", &[("Authorization", qualquer.as_str())], b"");
-    let r = pedido(rs, "GET", "/orfao.git/info/refs?service=git-receive-pack", &[("Authorization", qualquer.as_str())], b"");
+    let p = pedido(
+        php,
+        "GET",
+        "/orfao.git/info/refs?service=git-receive-pack",
+        &[("Authorization", qualquer.as_str())],
+        b"",
+    );
+    let r = pedido(
+        rs,
+        "GET",
+        "/orfao.git/info/refs?service=git-receive-pack",
+        &[("Authorization", qualquer.as_str())],
+        b"",
+    );
     iguais(&p, &r, "push-to-create token sem dono");
     assert_eq!(r.status, 401);
     assert_eq!(r.texto(), "Unauthorized\n");
@@ -846,7 +1196,11 @@ fn push_to_create_privado_e_publico() {
     // …e o PHP enxerga o item (x_token = a ficha apresentada).
     let p = pedido(php, "GET", "/nasceu", &[CURL], b"");
     assert_eq!(p.status, 200, "php lê o criado: {}", p.texto());
-    assert!(p.texto().contains("Branch: main (1 commits)"), "bruto: {}", p.texto());
+    assert!(
+        p.texto().contains("Branch: main (1 commits)"),
+        "bruto: {}",
+        p.texto()
+    );
     // O segundo push, agora como repo existente, entra pelo PHP.
     commit(&local, &trabalho, "dois.txt", b"2\n", "segundo");
     assert!(
@@ -867,7 +1221,11 @@ fn push_to_create_privado_e_publico() {
     let local2 = repo_local(&trabalho, "local2");
     commit(&local2, &trabalho, "a.txt", b"a\n", "do sócio");
     assert!(
-        empurrar(&local2, &trabalho, &url_git(php, "do-socio", Some("ficha-socio"))),
+        empurrar(
+            &local2,
+            &trabalho,
+            &url_git(php, "do-socio", Some("ficha-socio"))
+        ),
         "push-to-create do membro no PHP"
     );
     let r = pedido(rs, "GET", "/do-socio", &[CURL], b"");
@@ -875,13 +1233,40 @@ fn push_to_create_privado_e_publico() {
     // A dona empurra de novo com a própria ficha; outra ficha, não.
     commit(&local2, &trabalho, "b.txt", b"b\n", "mais um");
     assert!(
-        empurrar(&local2, &trabalho, &url_git(rs, "do-socio", Some("ficha-socio"))),
+        empurrar(
+            &local2,
+            &trabalho,
+            &url_git(rs, "do-socio", Some("ficha-socio"))
+        ),
         "push da dona pelo RS"
     );
     assert!(
-        !empurrar(&local2, &trabalho, &url_git(rs, "do-socio", Some("ficha-alheia"))),
+        !empurrar(
+            &local2,
+            &trabalho,
+            &url_git(rs, "do-socio", Some("ficha-alheia"))
+        ),
         "push de ficha alheia recusado"
     );
+
+    // Slug ".git": o prefixo é só o sufixo — o parse do PHP
+    // NÃO tira o `.git` quando não há nada antes dele, e o
+    // item nasce com o slug ".git".
+    let r = pedido(
+        rs,
+        "GET",
+        "/.git/info/refs?service=git-receive-pack",
+        &[("Authorization", basic(FICHA).as_str())],
+        b"",
+    );
+    assert_eq!(r.status, 200, "cria slug .git: {}", r.texto());
+    // O item nasce, mas a rota de item não o alcança: o slug
+    // extraído de ".git" não casa com o item em nenhum dos
+    // dois — o 404 de item é a paridade (conferido no PHP).
+    let p = pedido(php, "GET", "/.git", &[CURL], b"");
+    let r = pedido(rs, "GET", "/.git", &[CURL], b"");
+    iguais(&p, &r, "GET do slug .git");
+    assert_eq!(r.status, 404, "GET .git: {}", r.texto());
 
     // Modo público: token qualquer cria (sem resolveAuth).
     let dados_pub = dir_teste("cria-pub");
@@ -889,7 +1274,11 @@ fn push_to_create_privado_e_publico() {
     let local3 = repo_local(&trabalho, "local3");
     commit(&local3, &trabalho, "p.txt", b"p\n", "público");
     assert!(
-        empurrar(&local3, &trabalho, &url_git(rs2, "livre", Some("token-solto"))),
+        empurrar(
+            &local3,
+            &trabalho,
+            &url_git(rs2, "livre", Some("token-solto"))
+        ),
         "push-to-create público no RS"
     );
     let p = pedido(php2, "GET", "/livre", &[CURL], b"");
@@ -897,11 +1286,29 @@ fn push_to_create_privado_e_publico() {
     let local4 = repo_local(&trabalho, "local4");
     commit(&local4, &trabalho, "q.txt", b"q\n", "público php");
     assert!(
-        empurrar(&local4, &trabalho, &url_git(php2, "livre2", Some("token-solto"))),
+        empurrar(
+            &local4,
+            &trabalho,
+            &url_git(php2, "livre2", Some("token-solto"))
+        ),
         "push-to-create público no PHP"
     );
     let r = pedido(rs2, "GET", "/livre2", &[CURL], b"");
     assert_eq!(r.status, 200, "rs público lê: {}", r.texto());
+
+    // No público, o slug ".git" nasce pelo PHP.
+    let p = pedido(
+        php2,
+        "GET",
+        "/.git/info/refs?service=git-receive-pack",
+        &[("Authorization", basic("token-solto").as_str())],
+        b"",
+    );
+    assert_eq!(p.status, 200, "php público cria .git: {}", p.texto());
+    let p = pedido(php2, "GET", "/.git", &[CURL], b"");
+    let r = pedido(rs2, "GET", "/.git", &[CURL], b"");
+    iguais(&p, &r, "GET público do slug .git");
+    assert_eq!(r.status, 404, "GET público .git: {}", r.texto());
 }
 
 // ---------- 5. Página, raw, zip e gestão ----------
@@ -918,12 +1325,28 @@ fn pagina_raw_zip_e_gestao() {
     assert_eq!(c.status, 200, "cria vitrine: {}", c.texto());
 
     let local = repo_local(&trabalho, "local");
-    commit(&local, &trabalho, "README.md", b"# Vitrine\n\ntexto **negrito** aqui\n", "readme");
-    commit(&local, &trabalho, "src/main.rs", b"fn main() {}\n", "código");
+    commit(
+        &local,
+        &trabalho,
+        "README.md",
+        b"# Vitrine\n\ntexto **negrito** aqui\n",
+        "readme",
+    );
+    commit(
+        &local,
+        &trabalho,
+        "src/main.rs",
+        b"fn main() {}\n",
+        "código",
+    );
     commit(&local, &trabalho, "dados.json", b"{\"a\":1}\n", "dados");
     commit(&local, &trabalho, "vazio.txt", b"", "vazio");
     assert!(
-        empurrar(&local, &trabalho, &url_git(php, "vitrine", Some("tok-vitrine"))),
+        empurrar(
+            &local,
+            &trabalho,
+            &url_git(php, "vitrine", Some("tok-vitrine"))
+        ),
         "push da vitrine pelo PHP"
     );
 
@@ -932,9 +1355,21 @@ fn pagina_raw_zip_e_gestao() {
     let p = pedido(php, "GET", "/vitrine", NAVEGADOR, b"");
     let r = pedido(rs, "GET", "/vitrine", NAVEGADOR, b"");
     iguais(&p, &r, "página com commits");
-    assert!(r.texto().contains("Histórico de Commits (4)"), "commits: {}", r.texto());
-    assert!(r.texto().contains("Arquivos (4)"), "arquivos: {}", r.texto());
-    assert!(r.texto().contains("Vitrine"), "readme renderizado: {}", r.texto());
+    assert!(
+        r.texto().contains("Histórico de Commits (4)"),
+        "commits: {}",
+        r.texto()
+    );
+    assert!(
+        r.texto().contains("Arquivos (4)"),
+        "arquivos: {}",
+        r.texto()
+    );
+    assert!(
+        r.texto().contains("Vitrine"),
+        "readme renderizado: {}",
+        r.texto()
+    );
     let assado = dados.join("files").join("vitrine.html");
     let corpo_assado = std::fs::read(&assado).unwrap();
     assert_eq!(r.body, corpo_assado);
@@ -957,11 +1392,31 @@ fn pagina_raw_zip_e_gestao() {
 
     // raw/r: conteúdo do HEAD com o content-type por extensão.
     for (caminho, ct, esperado) in [
-        ("/vitrine/raw/README.md", "text/markdown; charset=UTF-8", "# Vitrine\n\ntexto **negrito** aqui\n"),
-        ("/vitrine/r/README.md", "text/markdown; charset=UTF-8", "# Vitrine\n\ntexto **negrito** aqui\n"),
-        ("/vitrine/raw/src/main.rs", "text/plain; charset=UTF-8", "fn main() {}\n"),
-        ("/vitrine/raw/dados.json", "application/json; charset=UTF-8", "{\"a\":1}\n"),
-        ("/vitrine/raw", "text/markdown; charset=UTF-8", "# Vitrine\n\ntexto **negrito** aqui\n"),
+        (
+            "/vitrine/raw/README.md",
+            "text/markdown; charset=UTF-8",
+            "# Vitrine\n\ntexto **negrito** aqui\n",
+        ),
+        (
+            "/vitrine/r/README.md",
+            "text/markdown; charset=UTF-8",
+            "# Vitrine\n\ntexto **negrito** aqui\n",
+        ),
+        (
+            "/vitrine/raw/src/main.rs",
+            "text/plain; charset=UTF-8",
+            "fn main() {}\n",
+        ),
+        (
+            "/vitrine/raw/dados.json",
+            "application/json; charset=UTF-8",
+            "{\"a\":1}\n",
+        ),
+        (
+            "/vitrine/raw",
+            "text/markdown; charset=UTF-8",
+            "# Vitrine\n\ntexto **negrito** aqui\n",
+        ),
     ] {
         let p = pedido(php, "GET", caminho, &[CURL], b"");
         let r = pedido(rs, "GET", caminho, &[CURL], b"");
@@ -1029,14 +1484,26 @@ fn pagina_raw_zip_e_gestao() {
     );
 
     // Gestão: DELETE com o x-token apaga item e repo.
-    let d = pedido(rs, "DELETE", "/vitrine", &[("Authorization", "tok-vitrine")], b"");
+    let d = pedido(
+        rs,
+        "DELETE",
+        "/vitrine",
+        &[("Authorization", "tok-vitrine")],
+        b"",
+    );
     assert_eq!(d.status, 200, "delete rs: {}", d.texto());
     assert_eq!(d.texto(), "File deleted.\n");
     assert!(
         !dados.join("repos").join("vitrine.git").exists(),
         "repo apagado do disco"
     );
-    let p = pedido(php, "GET", "/vitrine.git/info/refs?service=git-upload-pack", &[CURL], b"");
+    let p = pedido(
+        php,
+        "GET",
+        "/vitrine.git/info/refs?service=git-upload-pack",
+        &[CURL],
+        b"",
+    );
     assert_eq!(p.status, 404, "info/refs depois do delete");
 
     // Queima por cota: PATCH com max_downloads=1, um GET e some.
@@ -1058,4 +1525,208 @@ fn pagina_raw_zip_e_gestao() {
         !dados.join("repos").join("queima.git").exists(),
         "repo da queima apagado"
     );
+}
+
+// ---------- 6. Dona não-admin pelo user_id; intrusa autenticada ----------
+
+#[test]
+fn dona_nao_admin_e_intrusa() {
+    if !prontos() {
+        return;
+    }
+    let dados = dir_teste("dona");
+    let trabalho = dir_teste("dona-work");
+    let (php, rs, _g) = sobe_par(&dados, false);
+
+    // Duas usuárias comuns, criadas pelo PHP (banco partilhado).
+    for (nome, ficha) in [("dona", "ficha-da-dona"), ("outra", "ficha-da-outra")] {
+        let u = pedido(
+            php,
+            "POST",
+            "/api/users",
+            &[AUTH, JSON_CT],
+            format!("{{\"username\":\"{nome}\",\"token\":\"{ficha}\",\"role\":\"member\"}}")
+                .as_bytes(),
+        );
+        assert_eq!(u.status, 201, "cria {nome}: {}", u.texto());
+    }
+    let auth_dona: (&str, &str) = ("Authorization", concat!("Bearer ", "ficha-da-dona"));
+
+    // A dona cria o repo pela API com a própria ficha: o item é
+    // dela (user_id) e o x_token é outro ("tok-do-repo").
+    let c = pedido(
+        rs,
+        "POST",
+        "/api/git",
+        &[auth_dona, JSON_CT],
+        br#"{"name":"da-dona","token":"tok-do-repo"}"#,
+    );
+    assert_eq!(c.status, 200, "dona cria: {}", c.texto());
+
+    // O anúncio de receive-pack abre pra dona pela user_id,
+    // nos dois servidores.
+    let anuncio = "/da-dona.git/info/refs?service=git-receive-pack";
+    for porta in [php, rs] {
+        let r = pedido(
+            porta,
+            "GET",
+            anuncio,
+            &[("Authorization", basic("ficha-da-dona").as_str())],
+            b"",
+        );
+        assert_eq!(r.status, 200, "anúncio da dona: {}", r.texto());
+    }
+    // E pelo x_token do item, sem usuária nenhuma.
+    let r = pedido(
+        rs,
+        "GET",
+        anuncio,
+        &[("Authorization", basic("tok-do-repo").as_str())],
+        b"",
+    );
+    assert_eq!(r.status, 200, "anúncio pelo x-token: {}", r.texto());
+
+    // A intrusa autenticada (não é dona, não tem o x_token):
+    // 401 com desafio no anúncio, nos dois…
+    for porta in [php, rs] {
+        let p = pedido(
+            porta,
+            "GET",
+            anuncio,
+            &[("Authorization", basic("ficha-da-outra").as_str())],
+            b"",
+        );
+        assert_eq!(p.status, 401, "anúncio da intrusa: {}", p.texto());
+        assert_eq!(p.texto(), "Authentication required\n");
+    }
+    // …e 401 puro no RPC.
+    let r = pedido(
+        rs,
+        "POST",
+        "/da-dona/git-receive-pack",
+        &[("Authorization", basic("ficha-da-outra").as_str())],
+        b"",
+    );
+    assert_eq!(r.status, 401, "rpc da intrusa: {}", r.texto());
+    assert_eq!(r.texto(), "Unauthorized\n");
+
+    // Push real: o da dona entra pelo RS; o da intrusa, não.
+    let local = repo_local(&trabalho, "local");
+    commit(&local, &trabalho, "dela.txt", b"dela\n", "da dona");
+    assert!(
+        empurrar(
+            &local,
+            &trabalho,
+            &url_git(rs, "da-dona", Some("ficha-da-dona"))
+        ),
+        "push da dona"
+    );
+    commit(&local, &trabalho, "dela2.txt", b"dela2\n", "mais dela");
+    assert!(
+        !empurrar(
+            &local,
+            &trabalho,
+            &url_git(rs, "da-dona", Some("ficha-da-outra"))
+        ),
+        "push da intrusa recusado"
+    );
+}
+
+// ---------- 7. Rebake do push, HEAD quebrado e raw html/css ----------
+
+#[test]
+fn rebake_head_quebrado_e_midia() {
+    if !prontos() {
+        return;
+    }
+    let dados = dir_teste("rebake");
+    let trabalho = dir_teste("rebake-work");
+    let (php, rs, _g) = sobe_par(&dados, false);
+
+    // Push pelo RS: a página servida é o REBAKE pós-push (com
+    // os commits), não o assado vazio da criação.
+    let c = cria_repo_api(rs, "reb", "tok-reb");
+    assert_eq!(c.status, 200, "cria reb: {}", c.texto());
+    let local = repo_local(&trabalho, "local");
+    commit(&local, &trabalho, "README.md", b"# Reb\n", "leia");
+    commit(&local, &trabalho, "assunto.txt", b"oi\n", "segundo assunto");
+    assert!(
+        empurrar(&local, &trabalho, &url_git(rs, "reb", Some("tok-reb"))),
+        "push pelo RS"
+    );
+    let pagina = pedido(rs, "GET", "/reb", NAVEGADOR, b"");
+    assert_eq!(pagina.status, 200, "página reb: {}", pagina.texto());
+    assert!(
+        pagina.texto().contains("segundo assunto"),
+        "rebake traz o assunto: {}",
+        pagina.texto()
+    );
+    assert!(
+        pagina.texto().contains("Histórico de Commits (2)"),
+        "rebake traz os commits: {}",
+        pagina.texto()
+    );
+    assert!(
+        !pagina.texto().contains("Repositório Vazio"),
+        "não é o assado da criação"
+    );
+
+    // HEAD apontando pra branch inexistente: os metadados
+    // reapontam pra main e o bruto sai com branch e contagem
+    // reais — nos dois, na ordem que for (o primeiro a ler
+    // conserta o HEAD partilhado).
+    let esperado_reb = "Fuxico Git Repository: reb\nClone URL: http://paridade.local/reb.git\nBranch: main (2 commits)\nFiles (2):\n  - README.md (6 bytes)\n  - assunto.txt (3 bytes)\n";
+    let head_reb = dados.join("repos").join("reb.git").join("HEAD");
+    for porta in [rs, php] {
+        std::fs::write(&head_reb, "ref: refs/heads/sumiu\n").unwrap();
+        let r = pedido(porta, "GET", "/reb", &[CURL], b"");
+        assert_eq!(r.texto(), esperado_reb, "HEAD quebrado via {porta}");
+    }
+
+    // Repo cuja única branch é master: o reapontamento escolhe
+    // master (main não existe).
+    let c = cria_repo_api(rs, "legado", "tok-legado");
+    assert_eq!(c.status, 200, "cria legado: {}", c.texto());
+    let dir_m = trabalho.join("local-master");
+    std::fs::create_dir_all(&dir_m).unwrap();
+    git_ok(&dir_m, &trabalho, &["init", "-b", "master"]);
+    commit(&dir_m, &trabalho, "a.txt", b"a\n", "raiz");
+    let (ok_m, saida_m) = git(
+        &dir_m,
+        &trabalho,
+        &["push", &url_git(rs, "legado", Some("tok-legado")), "master"],
+    );
+    assert!(ok_m, "push master: {saida_m}");
+    let esperado_legado = "Fuxico Git Repository: legado\nClone URL: http://paridade.local/legado.git\nBranch: master (1 commits)\nFiles (1):\n  - a.txt (2 bytes)\n";
+    let r = pedido(rs, "GET", "/legado", &[CURL], b"");
+    assert_eq!(r.texto(), esperado_legado, "bruto do legado");
+    let head_leg = dados.join("repos").join("legado.git").join("HEAD");
+    std::fs::write(&head_leg, "ref: refs/heads/sumiu\n").unwrap();
+    let r = pedido(php, "GET", "/legado", &[CURL], b"");
+    assert_eq!(r.texto(), esperado_legado, "legado com HEAD quebrado");
+
+    // Raw de html e css: o content-type por extensão, nos dois.
+    let c = cria_repo_api(php, "midia", "tok-midia");
+    assert_eq!(c.status, 200, "cria midia: {}", c.texto());
+    let local3 = repo_local(&trabalho, "local3");
+    commit(&local3, &trabalho, "README.md", b"# Midia\n", "leia");
+    commit(&local3, &trabalho, "pagina.html", b"<h1>oi</h1>\n", "html");
+    commit(&local3, &trabalho, "estilo.css", b"body{}\n", "css");
+    assert!(
+        empurrar(
+            &local3,
+            &trabalho,
+            &url_git(php, "midia", Some("tok-midia"))
+        ),
+        "push da midia"
+    );
+    for (caminho, ct) in [
+        ("/midia/raw/pagina.html", "text/html; charset=UTF-8"),
+        ("/midia/raw/estilo.css", "text/css; charset=UTF-8"),
+    ] {
+        let p = pedido(php, "GET", caminho, &[CURL], b"");
+        let r = pedido(rs, "GET", caminho, &[CURL], b"");
+        iguais(&p, &r, "raw por extensão");
+        assert_eq!(r.header("content-type"), ct, "ct de {caminho}");
+    }
 }
