@@ -1,6 +1,6 @@
 [package]
 name = "fux"
-version = "0.1.0-dev.159+20270102.00c6e08"
+version = "0.1.0-dev.160+20270102.e264bbf"
 edition = "2024"
 description = "Native Rust CLI client for Fuxico / 0x0.st / rustypaste"
 

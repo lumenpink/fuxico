@@ -6019,6 +6019,42 @@ mod tests {
     }
 
     #[test]
+    fn content_type_pagina_mapa_completo_do_107() {
+        // #107 (reforço da ph7): o mapa inteiro do contrato,
+        // extensão por extensão, mais a caída fora do mapa.
+        let casos = [
+            ("index.html", "text/html; charset=UTF-8"),
+            ("legado.htm", "text/html; charset=UTF-8"),
+            ("estilo.css", "text/css; charset=UTF-8"),
+            ("app.js", "text/javascript; charset=UTF-8"),
+            ("modulo.mjs", "text/javascript; charset=UTF-8"),
+            ("dados.json", "application/json; charset=UTF-8"),
+            ("notas.txt", "text/plain; charset=UTF-8"),
+            ("guia.md", "text/markdown; charset=UTF-8"),
+            ("guia.markdown", "text/markdown; charset=UTF-8"),
+            ("logo.svg", "image/svg+xml"),
+            ("foto.png", "image/png"),
+            ("foto.jpg", "image/jpeg"),
+            ("foto.jpeg", "image/jpeg"),
+            ("anim.gif", "image/gif"),
+            ("foto.webp", "image/webp"),
+            ("favicon.ico", "image/x-icon"),
+            ("fonte.woff", "font/woff"),
+            ("fonte.woff2", "font/woff2"),
+            ("manual.pdf", "application/pdf"),
+            ("arquivo.bin", "application/octet-stream"),
+            ("sem-extensao", "application/octet-stream"),
+        ];
+        for (nome, esperado) in casos {
+            assert_eq!(
+                content_type_pagina(std::path::Path::new(nome)),
+                esperado,
+                "{nome}"
+            );
+        }
+    }
+
+    #[test]
     fn detect_lang_bateria() {
         let h = HeaderMap::new();
         let q = HashMap::new();
