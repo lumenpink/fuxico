@@ -471,7 +471,7 @@ dependencies = [
 
 [[package]]
 name = "fuxico-server-rs"
-version = "0.1.0-dev.1"
+version = "0.1.0-dev.159+20270102.00c6e08"
 dependencies = [
  "axum",
  "cara-cracha",
