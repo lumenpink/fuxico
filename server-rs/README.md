@@ -468,6 +468,56 @@ sobre o mesmo banco e a mesma pasta de dados:
   `admin` também é admin nas rotas git — é o desenho do #91,
   não um desvio do porte.
 
+Do #107 (feature só do server-rs, sem contraparte no PHP): a
+opção de o Fuxico sair da raiz do host — a página principal
+montada em `/fux` e um HTML estático único na raiz, pro host
+que é a página da operadora (na fábrica, a raiz do `2lp.in`).
+
+- A opção é **`FUXICO_SITE_HTML`**: o caminho do documento
+  HTML único servido na raiz. Configurada (não vazia), o modo
+  está ligado; ausente ou vazia, desligado — e o comportamento
+  é idêntico ao de sempre. O conteúdo do site resolve sob
+  `/page` a partir de **`FUXICO_PAGE_DIR`** (padrão:
+  `<FUXICO_DATA_DIR>/page`).
+- Com o modo ligado: `GET /` (e `HEAD /`) devolve os bytes do
+  arquivo configurado, `text/html; charset=UTF-8`, para
+  qualquer `Accept` — nada mais na raiz; arquivo ilegível ou
+  ausente devolve a página 404 da casa (fail-closed: a raiz
+  nunca cai de volta pra Web UI). `GET /fux` (e `HEAD`) serve
+  exatamente o que `GET /` serve com o modo desligado (Web UI
+  pra cliente HTML, banner de texto pros demais); método fora
+  de GET/HEAD em `/fux` é o 405 da casa. O upload segue em
+  `POST /` — a própria Web UI já posta pra `/` absoluto.
+- `/page` e `/page/<caminho>` servem arquivos da pasta do
+  site: `/page` sozinho é o `index.html` da pasta, diretório
+  é o `index.html` dele; content-type pela extensão (html,
+  css, js, json, txt, md, svg, png, jpg/jpeg, gif, webp, ico,
+  woff, woff2, pdf; fora do mapa, `application/octet-stream`);
+  segmento `.` ou `..`, arquivo ausente: a página 404 da casa;
+  método fora de GET/HEAD: 405. Publicar diretórios inteiros
+  como itens é trabalho futuro — aqui `/page` é só a pasta
+  configurada da operadora.
+- **A API não muda**: `/api/*`, `/list`, `/painel`, `POST /`,
+  `GET|POST|DELETE /<slug>` e as rotas git seguem como estão,
+  com o modo ligado ou desligado.
+- **Nomes reservados fixos**: `fux`, `painel`, `page`, `list`
+  e `api` ficam fora do espaço de ids de arquivo, com o modo
+  ligado ou não — garantia estrutural, não condicional. O
+  ponto único é o `Database::isSlugTaken` (aqui,
+  `Db::slug_taken`, sem caixa), que já guardava os reservados
+  do PHP (`api`, `list`, `painel`, `index.php`, `favicon.ico`,
+  `robots.txt`) e ganha `fux` e `page`. Por ele passam a
+  geração aleatória de slug, o nome customizado do upload, o
+  `POST /api/git` e o share do Cafofo; o push-to-create do git
+  — único caminho de criação que não consultava o
+  `slug_taken` — ganha a checagem explícita: slug reservado
+  sem item é 404 `Repository not found` e nada é criado.
+  Com o modo desligado, `/fux` e `/page` são buscas de slug
+  comuns (404, porque nenhum item pode nascer com esses
+  nomes); item legado com nome hoje reservado segue servido
+  como sempre com o modo desligado, e é sombreado pela
+  montagem com o modo ligado — é o sentido da opção.
+
 Fora desta fatia (respondem 501 até a fatia própria):
 busca remota (`remote`/`fetch`, resenha).
 
