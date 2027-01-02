@@ -83,6 +83,14 @@ pub struct Config {
     /// (`Config::joajuUrl` + `App::getJoajuUrl` do PHP: padrão
     /// `http://joaju:3000`, sem barra final).
     pub joaju_url: String,
+    /// `FUXICO_SITE_HTML` — caminho do HTML único servido na
+    /// raiz (#107, feature só do server-rs): configurado (não
+    /// vazio), o modo "site na raiz" está ligado — a Web UI
+    /// monta em `/fux` e a raiz serve só esse documento.
+    pub site_html: Option<PathBuf>,
+    /// `FUXICO_PAGE_DIR` — pasta do conteúdo do site servido
+    /// sob `/page` no modo do #107; padrão `<data_dir>/page`.
+    pub page_dir: PathBuf,
 }
 
 impl Config {
@@ -142,6 +150,15 @@ impl Config {
             .unwrap_or_else(|| "http://joaju:3000".to_string())
             .trim_end_matches('/')
             .to_string();
+        let site_html = std::env::var("FUXICO_SITE_HTML")
+            .ok()
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from);
+        let page_dir = std::env::var("FUXICO_PAGE_DIR")
+            .ok()
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| data_dir.join("page"));
         Config {
             public_mode,
             max_upload_size,
@@ -158,6 +175,8 @@ impl Config {
             mocambo_secret,
             mocambo_stream_base,
             joaju_url,
+            site_html,
+            page_dir,
         }
     }
 
@@ -805,6 +824,14 @@ fn git_info_refs(
         }
         "git-receive-pack" => {
             let item = st.db.find_by_slug(slug);
+            // Nomes reservados (#107): o push-to-create era o
+            // único caminho de criação que não consultava o
+            // `slug_taken` — slug reservado sem item é o 404 de
+            // repo inexistente e nada é criado, com qualquer
+            // opção ligada ou não.
+            if item.is_none() && st.db.slug_taken(slug) {
+                return plain(StatusCode::NOT_FOUND, "Repository not found\n");
+            }
             let rota = format!("GET /{slug}.git/info/refs");
             let (token, auth) = credenciais_git(st, headers, &rota);
             if let Some(it) = &item {
@@ -1075,6 +1102,18 @@ async fn raiz_any(
     // O PHP trata HEAD como GET no roteador.
     if method == Method::GET || method == Method::HEAD {
         let lang = detect_lang(&q, &headers, &st.cfg);
+        // Site na raiz (#107): com `FUXICO_SITE_HTML` configurada,
+        // a raiz é só o HTML da operadora, pra qualquer Accept —
+        // a Web UI mora em `/fux`. Arquivo ilegível é o 404 da
+        // casa (fail-closed: a raiz nunca cai de volta pra Web UI).
+        if let Some(caminho_html) = &st.cfg.site_html {
+            return match std::fs::read(caminho_html) {
+                Ok(bytes) => {
+                    Resp::nova(StatusCode::OK, "text/html; charset=UTF-8", bytes).into_response()
+                }
+                Err(_) => item_404(lang, &headers),
+            };
+        }
         if wants_html(&headers) {
             return html(StatusCode::OK, webui(lang, &st.cfg));
         }
@@ -4738,6 +4777,55 @@ fn nome_zip_pasta(item: &Item) -> String {
 
 // ---------- rota de item ----------
 
+/// Content-Type pela extensão dos arquivos do site sob
+/// `/page` (#107): o mapa do contrato da fatia; fora dele,
+/// `application/octet-stream`.
+fn content_type_pagina(caminho: &std::path::Path) -> &'static str {
+    match mime::extensao(&caminho.to_string_lossy()).as_str() {
+        "html" | "htm" => "text/html; charset=UTF-8",
+        "css" => "text/css; charset=UTF-8",
+        "js" | "mjs" => "text/javascript; charset=UTF-8",
+        "json" => "application/json; charset=UTF-8",
+        "txt" => "text/plain; charset=UTF-8",
+        "md" | "markdown" => "text/markdown; charset=UTF-8",
+        "svg" => "image/svg+xml",
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "ico" => "image/x-icon",
+        "woff" => "font/woff",
+        "woff2" => "font/woff2",
+        "pdf" => "application/pdf",
+        _ => "application/octet-stream",
+    }
+}
+
+/// `/page[/<caminho>]` do #107: serve a pasta do site da
+/// operadora (`Config::page_dir`). Diretório é o `index.html`
+/// dele; segmento `.` ou `..`, arquivo ausente ou ilegível é o
+/// 404 da casa — nada fora da pasta vaza.
+fn servir_pagina_site(st: &Arc<Estado>, path: &str, lang: Lang, headers: &HeaderMap) -> Response {
+    let resto = path.strip_prefix("page").unwrap_or("");
+    let mut alvo = st.cfg.page_dir.clone();
+    for seg in resto.split('/') {
+        if seg.is_empty() {
+            continue;
+        }
+        if seg == "." || seg == ".." {
+            return item_404(lang, headers);
+        }
+        alvo.push(seg);
+    }
+    if alvo.is_dir() {
+        alvo.push("index.html");
+    }
+    match std::fs::read(&alvo) {
+        Ok(bytes) => Resp::nova(StatusCode::OK, content_type_pagina(&alvo), bytes).into_response(),
+        Err(_) => item_404(lang, headers),
+    }
+}
+
 async fn fallback(
     axum::extract::State(st): axum::extract::State<Arc<Estado>>,
     method: Method,
@@ -4778,6 +4866,29 @@ async fn fallback(
             method.clone()
         };
         return tratar_api(&st, endpoint, &metodo, &q, &headers, &corpo).await;
+    }
+    // Site na raiz (#107): com o modo ligado (`FUXICO_SITE_HTML`
+    // configurada), a Web UI monta em `/fux` e o conteúdo do site
+    // resolve sob `/page`. Desligado, os dois caminhos seguem o
+    // fluxo comum de slug (404: nenhum item nasce com nome
+    // reservado). As rotas da casa vêm antes do casamento git e
+    // da busca de item, como `painel` e `api/` acima.
+    if st.cfg.site_html.is_some() {
+        if path == "fux" {
+            if method == Method::GET || method == Method::HEAD {
+                if wants_html(&headers) {
+                    return html(StatusCode::OK, webui(lang, &st.cfg));
+                }
+                return plain(StatusCode::OK, &banner(lang, &base_url(&st.cfg, &headers)));
+            }
+            return plain(StatusCode::METHOD_NOT_ALLOWED, "Method Not Allowed\n");
+        }
+        if path == "page" || path.starts_with("page/") {
+            if method != Method::GET && method != Method::HEAD {
+                return plain(StatusCode::METHOD_NOT_ALLOWED, "Method Not Allowed\n");
+            }
+            return servir_pagina_site(&st, path, lang, &headers);
+        }
     }
     // Git HTTP (#81): a regex do despacho do PHP sobre o
     // caminho — `<slug>[.git]/<ação>`, slug de um segmento só
@@ -5511,6 +5622,8 @@ mod tests {
             mocambo_secret: String::new(),
             mocambo_stream_base: String::new(),
             joaju_url: "http://joaju:3000".to_string(),
+            site_html: None,
+            page_dir: PathBuf::from("/tmp/fuxico-rs-testes/page"),
         }
     }
 
@@ -5834,6 +5947,8 @@ mod tests {
             "FUXICO_MOCAMBO_SECRET",
             "FUXICO_MOCAMBO_STREAM_BASE_URL",
             "FUXICO_JOAJU_URL",
+            "FUXICO_SITE_HTML",
+            "FUXICO_PAGE_DIR",
         ];
         for v in vars {
             std::env::remove_var(v);
@@ -5878,6 +5993,26 @@ mod tests {
         std::env::set_var("FUXICO_JOAJU_URL", "http://joaju.local:9000/");
         assert_eq!(Config::from_env().joaju_url, "http://joaju.local:9000");
         std::env::remove_var("FUXICO_JOAJU_URL");
+        // #107: FUXICO_SITE_HTML vazia = desligado; caminho = ligado.
+        std::env::set_var("FUXICO_SITE_HTML", "");
+        assert_eq!(Config::from_env().site_html, None);
+        std::env::set_var("FUXICO_SITE_HTML", "/tmp/site-da-operadora.html");
+        assert_eq!(
+            Config::from_env().site_html,
+            Some(PathBuf::from("/tmp/site-da-operadora.html"))
+        );
+        std::env::remove_var("FUXICO_SITE_HTML");
+        // #107: FUXICO_PAGE_DIR configurada vale; sem ela, a
+        // convenção é <dados>/page.
+        std::env::set_var("FUXICO_PAGE_DIR", "/tmp/paginas-do-site");
+        assert_eq!(
+            Config::from_env().page_dir,
+            PathBuf::from("/tmp/paginas-do-site")
+        );
+        std::env::set_var("FUXICO_PAGE_DIR", "");
+        let c = Config::from_env();
+        assert_eq!(c.page_dir, c.data_dir.join("page"));
+        std::env::remove_var("FUXICO_PAGE_DIR");
         for v in vars {
             std::env::remove_var(v);
         }
@@ -6371,6 +6506,8 @@ mod testes_git81 {
             mocambo_secret: String::new(),
             mocambo_stream_base: String::new(),
             joaju_url: "http://joaju:3000".to_string(),
+            site_html: None,
+            page_dir: raiz.join("page"),
         };
         cfg.data_dir = raiz.clone();
         garantir_estrutura(&cfg);

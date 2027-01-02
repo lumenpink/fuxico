@@ -244,14 +244,20 @@ impl Db {
     }
 
     /// `Database::isSlugTaken` — reservados contam como ocupados.
+    /// Os do PHP (`api`, `list`, `painel`, `index.php`,
+    /// `favicon.ico`, `robots.txt`) mais os fixos do #107 (`fux`,
+    /// `page`): nomes da casa fora do espaço de ids de arquivo,
+    /// com qualquer opção ligada ou não.
     pub fn slug_taken(&self, slug: &str) -> bool {
-        const RESERVADOS: [&str; 6] = [
+        const RESERVADOS: [&str; 8] = [
             "api",
             "list",
             "painel",
             "index.php",
             "favicon.ico",
             "robots.txt",
+            "fux",
+            "page",
         ];
         if RESERVADOS.contains(&slug.to_lowercase().as_str()) {
             return true;

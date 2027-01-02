@@ -152,7 +152,8 @@ impl Drop for Guarda {
 }
 
 const FICHA: &str = "ficha-mestra-107";
-static AUTH_VAL: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| format!("Bearer {FICHA}"));
+static AUTH_VAL: std::sync::LazyLock<String> =
+    std::sync::LazyLock::new(|| format!("Bearer {FICHA}"));
 fn auth() -> (&'static str, &'static str) {
     ("Authorization", &AUTH_VAL)
 }
@@ -240,7 +241,10 @@ fn planta_site(rotulo: &str) -> (PathBuf, Vec<(String, String)>) {
 }
 
 fn pares(extras: &[(String, String)]) -> Vec<(&str, String)> {
-    extras.iter().map(|(k, v)| (k.as_str(), v.clone())).collect()
+    extras
+        .iter()
+        .map(|(k, v)| (k.as_str(), v.clone()))
+        .collect()
 }
 
 /// Monta um corpo multipart/form-data com campos de texto e um
@@ -265,11 +269,7 @@ fn multipart(campos: &[(&str, &str)], arquivo: Option<(&str, &str, &[u8])>) -> (
     (format!("multipart/form-data; boundary={b}"), out)
 }
 
-fn sobe_upload(
-    porta: u16,
-    campos: &[(&str, &str)],
-    arquivo: Option<(&str, &str, &[u8])>,
-) -> Resp {
+fn sobe_upload(porta: u16, campos: &[(&str, &str)], arquivo: Option<(&str, &str, &[u8])>) -> Resp {
     let (ct, corpo) = multipart(campos, arquivo);
     pedido(
         porta,
@@ -331,7 +331,10 @@ fn raiz_ligada_serve_o_html_configurado() {
     // Cliente HTML: os bytes exatos do arquivo configurado.
     let r = pedido(ligado.porta, "GET", "/", &[HTML], b"");
     assert_eq!(r.status, 200, "GET / ligado: {}", r.texto());
-    assert_eq!(r.body, HTML_RAIZ, "a raiz é o HTML configurado, byte a byte");
+    assert_eq!(
+        r.body, HTML_RAIZ,
+        "a raiz é o HTML configurado, byte a byte"
+    );
     assert!(
         r.header("content-type").starts_with("text/html"),
         "content-type da raiz: {}",
@@ -434,7 +437,11 @@ fn page_serve_o_conteudo_do_site() {
     }
 
     // Ausente e travessia: o 404 da casa, sem vazar a pasta.
-    for caminho in ["/page/inexistente.txt", "/page/../raiz.html", "/page/sub/../../raiz.html"] {
+    for caminho in [
+        "/page/inexistente.txt",
+        "/page/../raiz.html",
+        "/page/sub/../../raiz.html",
+    ] {
         let r = pedido(ligado.porta, "GET", caminho, &[HTML], b"");
         assert_eq!(r.status, 404, "GET {caminho}: {}", r.texto());
         assert_ne!(r.body, HTML_RAIZ);
@@ -459,10 +466,7 @@ fn page_sem_diretorio_configurado_usa_a_convencao() {
 
     let srv = sobe_rs(
         "conv",
-        &[(
-            "FUXICO_SITE_HTML",
-            raiz_html.to_str().unwrap().to_string(),
-        )],
+        &[("FUXICO_SITE_HTML", raiz_html.to_str().unwrap().to_string())],
     );
     // A convenção mora DENTRO da pasta de dados da instância.
     let pagina = srv.dados.join("page");
@@ -491,7 +495,11 @@ fn api_e_links_seguem_iguais_com_o_modo_ligado() {
     // /list e /painel intactos.
     let r = pedido(ligado.porta, "GET", "/list", &[auth()], b"");
     assert_eq!(r.status, 200);
-    assert!(r.texto().contains(&slug), "/list traz o item: {}", r.texto());
+    assert!(
+        r.texto().contains(&slug),
+        "/list traz o item: {}",
+        r.texto()
+    );
     let r = pedido(ligado.porta, "GET", "/painel", &[HTML], b"");
     assert_eq!(r.status, 200, "GET /painel");
     assert!(r.body.len() > 1000);
@@ -535,7 +543,9 @@ fn nomes_reservados_nunca_viram_id() {
     // no 409 de nome tomado/inválido, inclusive com extensão e
     // em outra caixa. `painel` já era reservado no PHP (guarda
     // de regressão); `fux` e `page` são os novos.
-    for nome in ["fux", "page", "api", "list", "painel", "FUX", "Page.txt", "LIST"] {
+    for nome in [
+        "fux", "page", "api", "list", "painel", "FUX", "Page.txt", "LIST",
+    ] {
         let r = sobe_upload(
             desligado.porta,
             &[("customName", nome)],
@@ -625,7 +635,14 @@ fn share_do_cafofo_recusa_slug_reservado() {
             corpo.as_bytes(),
         );
         assert_eq!(r.status, 409, "share slug={slug}: {}", r.texto());
-        assert!(r.texto().contains("slug já ocupado"), "share {slug}: {}", r.texto());
+        // O corpo é o JSON do PHP (`json_encode` sem
+        // JSON_UNESCAPED_UNICODE): o "á" viaja escapado como
+        // á nos bytes — a asserção é sobre a forma do fio.
+        assert!(
+            r.texto().contains("slug j\\u00e1 ocupado"),
+            "share {slug}: {}",
+            r.texto()
+        );
     }
 
     // Controle: slug comum passa (201) — a recusa é o nome, não
@@ -646,7 +663,13 @@ fn nomes_vizinhos_e_fluxos_comuns_nao_quebram() {
 
     // Nome customizado comum e vizinhos dos reservados (prefixo
     // não é o nome): passam.
-    for nome in ["meu-arquivo", "fuxico", "page2", "listas", "painel-de-controle"] {
+    for nome in [
+        "meu-arquivo",
+        "fuxico",
+        "page2",
+        "listas",
+        "painel-de-controle",
+    ] {
         let r = sobe_upload(
             srv.porta,
             &[("customName", nome)],
